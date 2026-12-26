@@ -233,8 +233,13 @@ func (pc *ProxyClient) initServer(
 		return nil, nil
 	}
 
+	httpClient, err := pc.newServerHTTPClient(server)
+	if err != nil {
+		return nil, fmt.Errorf("server %s: %w", serverURL, err)
+	}
+
 	host, err := loadbalancer.NewHost(
-		pc.HTTPClient,
+		httpClient,
 		serverURL,
 		loadbalancer.WithHTTPHealthCheckPolicyBuilder(healthCheckBuilder),
 	)

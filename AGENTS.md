@@ -141,10 +141,12 @@ Each OpenAPI operation gets exactly one handler, selected by the `x-rely-proxy-a
 | `x-rely-server-weight`          | server object    | Weighted round-robin weight                           |
 | `x-rely-server-headers`         | server object    | Per-server injected headers                           |
 | `x-rely-proxy-action`           | operation object | Handler config (REST params, GraphQL query/variables) |
-| `x-rely-server-tls`             | server object    | TLS configuration                                     |
+| `x-rely-server-tls`             | server object    | TLS configuration, replaces `settings.http.tls`       |
 | `x-rely-security-credentials`   | operation object | Per-operation credential overrides                    |
 | `x-rely-oauth2-token-url-env`   | security scheme  | Env var for OAuth2 token URL                          |
 | `x-rely-oauth2-refresh-url-env` | security scheme  | Env var for OAuth2 refresh URL                        |
+
+`x-rely-server-tls` has the same fields as `settings.http.tls` and replaces it entirely for that server (nothing is merged). The other transport settings (proxy, dialer, timeouts) are copied from the shared HTTP client. Loading fails with `ErrServerTLSUnsupported` if `WithHTTPClient()` has a transport that isn't `*http.Transport`. OAuth2 token requests use the shared client, not the TLS config of a server.
 
 ### GraphQL handler configuration
 
