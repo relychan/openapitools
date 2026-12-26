@@ -97,6 +97,8 @@ jsonschema/generator/            # Separate Go module — generates openapitools
 
 `openapiclient/internal/tree.go` implements a trie with four node types: static, regexp, parameter (`:name`), and catch-all (`*`). `metadata.go` populates the tree from OpenAPI path/method definitions at client init time.
 
+Document paths may contain a query string or fragment (`/pets?type=dog`, `/#Action=List`). The suffix is ignored for matching. If several operations share the same method and path without the suffix, the path without a suffix wins, then the first one in the document; the others are skipped with a warning. Values sent by clients are different: `resthandler` still rejects a decoded `?` or `#` in the request path, because `gohttpc` would split the upstream URL there.
+
 ### Operation validation & content types
 
 `openapiclient/internal/method.go` calls `oasvalidator.ValidateOperation()` for every operation at client init; any validation error fails loading the whole resource. Only the first `200`/`201`/`204` response with content (else `default`) is kept in `oaschema.Operation.Responses`, keyed by the spec's media type.

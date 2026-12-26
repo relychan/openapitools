@@ -16,6 +16,7 @@ package internal
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/pb33f/libopenapi/datamodel/high/base"
 	highv3 "github.com/pb33f/libopenapi/datamodel/high/v3"
@@ -81,4 +82,27 @@ L:
 	}
 
 	return search[0:endPathIndex], search[endPathIndex+1:]
+}
+
+// cutParamSegment cuts the first parameter segment of the pattern.
+// The query string or fragment after the closing bracket is kept in the remaining pattern.
+func cutParamSegment(search string) (string, string) { //nolint:revive
+	segment, remain, _ := strings.Cut(search, "/")
+
+	_, endIndex := scanSegmentDelimiters(segment)
+	if endIndex > 0 && startsWithURLSuffix(segment[endIndex+1:]) {
+		return search[:endIndex+1], search[endIndex+1:]
+	}
+
+	return segment, remain
+}
+
+// HasURLSuffix checks if the route pattern may have a query string or a fragment.
+// Regular expressions of parameters can also contain these characters.
+func HasURLSuffix(pattern string) bool {
+	return strings.ContainsAny(pattern, "?#")
+}
+
+func startsWithURLSuffix(pattern string) bool {
+	return pattern != "" && (pattern[0] == '?' || pattern[0] == '#')
 }

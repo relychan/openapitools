@@ -17,7 +17,7 @@ package internal
 
 import (
 	"fmt"
-	"maps"
+	"log/slog"
 	"regexp"
 	"slices"
 	"strings"
@@ -143,7 +143,7 @@ func (n *Node) insertChildNode(
 	search := strings.TrimPrefix(pattern, "/")
 
 	// Handle key exhaustion
-	if search == "" {
+	if search == "" || startsWithURLSuffix(search) {
 		childIndex := slices.IndexFunc(n.children[ntStatic], func(child *Node) bool {
 			return child.key == ""
 		})
@@ -165,7 +165,7 @@ func (n *Node) insertChildNode(
 		}
 
 		if len(handlers) > 0 {
-			err := child.mergeHandlers(handlers)
+			err := child.mergeHandlers(handlers, search)
 			if err != nil {
 				return nil, err
 			}
@@ -183,12 +183,14 @@ func (n *Node) insertChildNode(
 	}
 
 	if search[0] == '*' {
+		hasSuffix := startsWithURLSuffix(search[1:])
+
 		// wildcard must be placed at the edge.
-		if len(search) > 1 {
+		if len(search) > 1 && !hasSuffix {
 			return nil, ErrWildcardMustBeLast
 		}
 
-		if len(n.children[ntCatchAll]) > 0 {
+		if len(n.children[ntCatchAll]) > 0 && !hasSuffix {
 			return nil, ErrDuplicatedRoutingPattern
 		}
 
@@ -197,8 +199,10 @@ func (n *Node) insertChildNode(
 			return nil, err
 		}
 
-		if len(handlers) == 0 {
-			return nil, nil
+		if len(n.children[ntCatchAll]) > 0 {
+			child := n.children[ntCatchAll][0]
+
+			return child, child.mergeHandlers(handlers, search)
 		}
 
 		child := &Node{
@@ -249,7 +253,8 @@ func (n *Node) insertChildStaticNode(
 		n.children[ntStatic].Sort()
 	}
 
-	if remain != "" {
+	// The trailing slash of a static path is ignored, with or without a query string or fragment.
+	if remain != "" && !startsWithURLSuffix(remain) {
 		return child.insertChildNode(document, remain, operations, paramKeys, options)
 	}
 
@@ -261,7 +266,7 @@ func (n *Node) insertChildStaticNode(
 
 	if len(handlers) > 0 {
 		// Patterns with and without the trailing slash (e.g. /pets and /pets/) share the same node.
-		err := child.mergeHandlers(handlers)
+		err := child.mergeHandlers(handlers, search)
 		if err != nil {
 			return nil, err
 		}
@@ -273,21 +278,37 @@ func (n *Node) insertChildStaticNode(
 }
 
 // mergeHandlers merges method handlers into the node.
-// Returns an error if a method handler of the same method already exists.
-func (n *Node) mergeHandlers(handlers map[string]MethodHandler) error {
+// Returns an error if a method handler of the same method already exists, unless the pattern
+// has a query string or fragment. Those patterns can't be told apart by the request path,
+// so the existing handler is kept instead of failing the whole document.
+func (n *Node) mergeHandlers(handlers map[string]MethodHandler, pattern string) error {
 	if len(n.handlers) == 0 {
 		n.handlers = handlers
 
 		return nil
 	}
 
-	for method := range handlers {
-		if _, exists := n.handlers[method]; exists {
+	hasSuffix := HasURLSuffix(pattern)
+
+	for method, handler := range handlers {
+		_, exists := n.handlers[method]
+		if !exists {
+			n.handlers[method] = handler
+
+			continue
+		}
+
+		if !hasSuffix {
 			return fmt.Errorf("%w: method %s", ErrDuplicatedRoutingPattern, method)
 		}
-	}
 
-	maps.Copy(n.handlers, handlers)
+		slog.Warn(
+			"ignored an operation because another one has the same method and path without the query string and fragment",
+			slog.String("method", method),
+			slog.String("pattern", pattern),
+			slog.String("existing_pattern", n.pattern),
+		)
+	}
 
 	return nil
 }
@@ -299,7 +320,7 @@ func (n *Node) insertChildParamNode(
 	paramKeys []string,
 	options *proxyhandler.InsertRouteOptions,
 ) (*Node, error) {
-	rawSegment, remain, _ := strings.Cut(search, "/")
+	rawSegment, remain := cutParamSegment(search)
 
 	segment, err := patNextSegment(rawSegment)
 	if err != nil {
@@ -541,17 +562,12 @@ func patNextSegment(pattern string) (*patNextSegmentResult, error) {
 		Regexp:    rePattern,
 	}
 
-	if endIndex == len(pattern)-1 {
+	// Leaf node with query or fragment params are valid.
+	if endIndex == len(pattern)-1 || startsWithURLSuffix(pattern[endIndex+1:]) {
 		return result, nil
 	}
 
-	switch pattern[endIndex+1] {
-	case '?', '#':
-		// Leaf node with query or fragment params are valid.
-		return result, nil
-	default:
-		return nil, ErrInvalidParamPattern
-	}
+	return nil, ErrInvalidParamPattern
 }
 
 func validateURLParams(

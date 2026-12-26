@@ -38,10 +38,18 @@ func BuildMetadataTree(
 		GetEnv: getEnv,
 	}
 
-	for pathItem := document.Paths.PathItems.Oldest(); pathItem != nil; pathItem = pathItem.Next() {
-		_, err := rootNode.InsertRoute(document, pathItem.Key, pathItem.Value, options)
-		if err != nil {
-			return nil, fmt.Errorf("failed to insert route %s: %w", pathItem.Key, err)
+	// Many documents put a query string or a fragment in the path, e.g. /pets?type=dog or /#Action=List.
+	// Insert them last so that the same path without the suffix takes precedence.
+	for _, hasSuffix := range []bool{false, true} {
+		for pathItem := document.Paths.PathItems.Oldest(); pathItem != nil; pathItem = pathItem.Next() {
+			if internal.HasURLSuffix(pathItem.Key) != hasSuffix {
+				continue
+			}
+
+			_, err := rootNode.InsertRoute(document, pathItem.Key, pathItem.Value, options)
+			if err != nil {
+				return nil, fmt.Errorf("failed to insert route %s: %w", pathItem.Key, err)
+			}
 		}
 	}
 
