@@ -17,6 +17,7 @@ package openapiclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -421,4 +422,86 @@ func TestRegression_EmptyChunkedBodyIsAbsent(t *testing.T) {
 	}
 
 	require.Equal(t, 1, received.Count)
+}
+
+func TestMaxRequestBodySize(t *testing.T) {
+	const spec = `
+  paths:
+    /forward: {post: {}}
+    /decode:
+      post:
+        requestBody: {content: {application/json: {schema: {type: string}}}}
+`
+
+	const limit = 100 << 10
+
+	serve := func(client *ProxyClient, path string, size int, chunked bool) *httptest.ResponseRecorder {
+		var body io.Reader = strings.NewReader(`"` + strings.Repeat("x", size-2) + `"`)
+		if chunked {
+			body = io.MultiReader(body)
+		}
+
+		request := httptest.NewRequest(http.MethodPost, path, body)
+		request.Header.Set("Content-Type", "application/json")
+
+		writer := httptest.NewRecorder()
+		client.ServeHTTP(writer, request)
+
+		return writer
+	}
+
+	client, received := newUpstreamClient(t, "{maxRequestBodySize: 102400}", spec, "{}")
+	unlimited, _ := newUpstreamClient(t, "{}", spec, "{}")
+
+	for _, path := range []string{"/forward", "/decode"} {
+		for _, chunked := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/chunked=%t", path, chunked), func(t *testing.T) {
+				writer := serve(client, path, limit, chunked)
+				require.Equal(t, http.StatusOK, writer.Code, writer.Body.String())
+				require.Len(t, received.Body, limit)
+
+				count := received.Count
+				writer = serve(client, path, limit+1, chunked)
+				require.Equal(t, http.StatusRequestEntityTooLarge, writer.Code, writer.Body.String())
+				require.Contains(t, writer.Body.String(), "102400 bytes")
+				// The remote server must not receive a partial request.
+				require.Equal(t, count, received.Count)
+
+				writer = serve(unlimited, path, 10*limit, chunked)
+				require.Equal(t, http.StatusOK, writer.Code, writer.Body.String())
+			})
+		}
+	}
+
+	t.Run("wrong_content_length", func(t *testing.T) {
+		// For example, a middleware decompresses the body without updating the length.
+		request := httptest.NewRequest(http.MethodPost, "/forward", strings.NewReader(strings.Repeat("1", 2*limit)))
+		request.Header.Set("Content-Type", "application/json")
+		request.ContentLength = 10
+
+		writer := httptest.NewRecorder()
+		client.ServeHTTP(writer, request)
+		require.Equal(t, http.StatusRequestEntityTooLarge, writer.Code, writer.Body.String())
+	})
+
+	t.Run("real_server", func(t *testing.T) {
+		server := httptest.NewServer(client)
+		defer server.Close()
+
+		resp, err := http.Post(server.URL+"/forward", "application/json",
+			io.MultiReader(strings.NewReader(strings.Repeat("1", limit+1))))
+		require.NoError(t, err)
+
+		defer resp.Body.Close()
+
+		require.Equal(t, http.StatusRequestEntityTooLarge, resp.StatusCode)
+		require.True(t, resp.Close)
+	})
+
+	t.Run("negative", func(t *testing.T) {
+		_, err := NewProxyClient(t.Context(), &oaschema.OpenAPIResourceDefinition{
+			Settings: &oaschema.OpenAPIResourceSettings{MaxRequestBodySize: -1},
+		})
+		require.ErrorIs(t, err, ErrInvalidMaxRequestBodySize)
+	})
 }

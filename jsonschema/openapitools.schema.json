@@ -1261,6 +1261,11 @@
     "strict": {
      "type": "boolean",
      "description": "Enable or disable the strict validation mode."
+    },
+    "maxRequestBodySize": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Maximum size in bytes of request bodies that the HTTP handler accepts. Larger requests are rejected with the 413 status.\nThe size is unlimited if the value is zero or unset."
     }
    },
    "additionalProperties": false,

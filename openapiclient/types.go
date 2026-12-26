@@ -29,6 +29,7 @@ var (
 	ErrNoAvailableServer = errors.New(
 		"failed to initialize servers. Require at least 1 server has URL",
 	)
+	ErrInvalidMaxRequestBodySize = errors.New("maxRequestBodySize must not be negative")
 )
 
 type tracingResponseWriter interface {

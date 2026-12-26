@@ -107,6 +107,10 @@ Request and response content types are validated differently:
 
 At runtime, `resthandler.findResponseMediaType()` matches the upstream `Content-Type` against response keys: exact → same base type → `type/*` range → `*/*`.
 
+### Request body size limit
+
+`settings.maxRequestBodySize` (bytes, unlimited if zero or unset) limits bodies received by `ServeHTTP`; larger requests get a `413`. `Execute()` and `Stream()` are not limited because the caller provides the body. Bodies of unknown length are read up to the limit before the upstream request starts: `gohttpc` records a failed request body as an upstream failure, so aborting a stream could open the circuit breaker of a healthy server.
+
 ### Handler dispatch
 
 Each OpenAPI operation gets exactly one handler, selected by the `x-rely-proxy-action` extension type field:

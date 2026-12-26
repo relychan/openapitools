@@ -52,6 +52,10 @@ func NewProxyClient(
 		return nil, ErrMetadataRequired
 	}
 
+	if metadata.Settings != nil && metadata.Settings.MaxRequestBodySize < 0 {
+		return nil, ErrInvalidMaxRequestBodySize
+	}
+
 	client := &ProxyClient{
 		defaultHeaders: map[string]string{},
 		settings:       metadata.Settings,

@@ -173,6 +173,13 @@ func (*ProxyClient) handleError(
 	span.SetStatus(codes.Error, "proxy failed")
 	span.RecordError(err)
 
+	maxBytesErr, ok := errors.AsType[*http.MaxBytesError](err)
+	if ok {
+		respError := newRequestBodyTooLargeError(requestPath, maxBytesErr.Limit)
+
+		return respError.Status, respError
+	}
+
 	rfc9457Error, ok := errors.AsType[*httperror.HTTPError](err)
 	if ok {
 		rfc9457Error.Instance = requestPath

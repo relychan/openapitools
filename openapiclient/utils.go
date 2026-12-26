@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -146,23 +147,9 @@ func (pc *ProxyClient) parseHTTPRequestBody(
 		return nil, err
 	}
 
-	var (
-		body any
-		err  error
-	)
-
-	if pc.canForwardRequestBody(route) {
-		body, err = newForwardedBody(request.Body)
-	} else {
-		body, err = contentdecoder.DecodeExactJSON(request.Body)
-	}
-
+	body, err := pc.readRequestBody(route, request)
 	if err != nil {
-		respErr := httperror.NewBadRequestError(httperror.ValidationError{
-			Detail: err.Error(),
-			Code:   oasvalidator.ErrCodeRequestBodyError,
-		})
-		respErr.Detail = "failed to decode request"
+		respErr := newRequestBodyError(request.URL.Path, err)
 
 		writeErrorResponse(request.Context(), writer, respErr.Status, respErr)
 
@@ -170,6 +157,48 @@ func (pc *ProxyClient) parseHTTPRequestBody(
 	}
 
 	return body, nil
+}
+
+// limitRequestBody makes reads of the request body fail if it is larger than the configured size.
+func (pc *ProxyClient) limitRequestBody(writer http.ResponseWriter, request *http.Request) {
+	limit := pc.maxRequestBodySize()
+	if limit > 0 && request.Body != nil && request.Body != http.NoBody {
+		request.Body = http.MaxBytesReader(writer, request.Body, limit)
+	}
+}
+
+// maxRequestBodySize returns the maximum size of request bodies. It is unlimited if the value is not positive.
+func (pc *ProxyClient) maxRequestBodySize() int64 {
+	if pc.settings == nil {
+		return 0
+	}
+
+	return pc.settings.MaxRequestBodySize
+}
+
+func (pc *ProxyClient) readRequestBody(route *internal.Route, request *http.Request) (any, error) {
+	limit := pc.maxRequestBodySize()
+	if limit > 0 && request.ContentLength > limit {
+		return nil, &http.MaxBytesError{Limit: limit}
+	}
+
+	if !pc.canForwardRequestBody(route) {
+		return contentdecoder.DecodeExactJSON(request.Body)
+	}
+
+	// The length is unknown. Read the body, up to the limit, before sending it to the remote server.
+	// If an oversized body were aborted while streaming, the HTTP client would record it as a failure
+	// of the remote server, so clients could open the circuit breaker of a healthy server.
+	if limit > 0 && request.ContentLength < 0 {
+		rawBody, err := io.ReadAll(request.Body)
+		if err != nil || len(rawBody) == 0 {
+			return nil, err
+		}
+
+		return bytes.NewReader(rawBody), nil
+	}
+
+	return newForwardedBody(request.Body)
 }
 
 // newForwardedBody returns nil if the body is empty, e.g. a chunked request without data,
@@ -203,6 +232,32 @@ func (pc *ProxyClient) canForwardRequestBody(route *internal.Route) bool {
 	forwarder, ok := route.Method.Handler.(proxyhandler.RequestBodyForwarder)
 
 	return ok && forwarder.CanForwardJSONBody()
+}
+
+func newRequestBodyError(urlPath string, err error) *httperror.HTTPError {
+	maxBytesErr, ok := errors.AsType[*http.MaxBytesError](err)
+	if ok {
+		return newRequestBodyTooLargeError(urlPath, maxBytesErr.Limit)
+	}
+
+	respErr := httperror.NewBadRequestError(httperror.ValidationError{
+		Detail: err.Error(),
+		Code:   oasvalidator.ErrCodeRequestBodyError,
+	})
+	respErr.Detail = "failed to decode request"
+
+	return respErr
+}
+
+func newRequestBodyTooLargeError(urlPath string, limit int64) *httperror.HTTPError {
+	err := httperror.NewHTTPError(
+		http.StatusRequestEntityTooLarge,
+		fmt.Sprintf("The request body must not exceed %d bytes", limit),
+	)
+	err.Code = "413-01"
+	err.Instance = urlPath
+
+	return err
 }
 
 func newRequestBodyRequiredError(urlPath string) *httperror.HTTPError {

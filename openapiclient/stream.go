@@ -27,6 +27,9 @@ func (pc *ProxyClient) ServeHTTP(
 	writer http.ResponseWriter,
 	request *http.Request,
 ) {
+	// The original writer is required to close the connection if the body is too large.
+	pc.limitRequestBody(writer, request)
+
 	writer = newTrackingResponseWriter(writer)
 
 	spanName := pc.buildSpanName("Stream", request.URL.Path)
