@@ -144,7 +144,7 @@ func (pc *ProxyClient) findRoute(
 		}
 	}
 
-	route, routeError := pc.node.FindRoute(requestPath, request.Method())
+	route, routeError := pc.node.FindRouteWithQuery(requestPath, request.Method(), request.Query())
 	if routeError != nil {
 		span.SetStatus(codes.Error, routeError.Detail)
 		span.RecordError(routeError)

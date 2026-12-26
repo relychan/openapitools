@@ -18,6 +18,7 @@ package internal
 import (
 	"fmt"
 	"log/slog"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -50,6 +51,10 @@ type MethodHandler struct {
 type Node struct {
 	handlers map[string]MethodHandler
 
+	// queryRoutes are operations by method whose pattern has a query string,
+	// from the most to the least specific one.
+	queryRoutes map[string][]*queryRoute
+
 	// regexp matcher for regexp nodes
 	rex *regexp.Regexp
 
@@ -79,14 +84,25 @@ func (n *Node) InsertRoute(
 		return nil, err
 	}
 
-	if node != nil && node.pattern == "" {
-		node.pattern = pattern
+	if node != nil {
+		node.setPattern(pattern)
 	}
 
 	return node, err
 }
 
+// FindRoute finds the route by the request path and method.
 func (n *Node) FindRoute(path string, method string) (*Route, *httperror.HTTPError) {
+	return n.FindRouteWithQuery(path, method, nil)
+}
+
+// FindRouteWithQuery finds the route by the request path and method. If many operations have
+// the same path and method, the one whose query string matches the request best is selected.
+func (n *Node) FindRouteWithQuery(
+	path string,
+	method string,
+	query url.Values,
+) (*Route, *httperror.HTTPError) {
 	route := &Route{}
 	rawParams := make(map[string]string)
 
@@ -94,6 +110,7 @@ func (n *Node) FindRoute(path string, method string) (*Route, *httperror.HTTPErr
 	m, pattern := route.findRouteRecursive(
 		strings.TrimLeft(path, "/"),
 		method,
+		query,
 		n,
 		rawParams,
 	)
@@ -206,13 +223,12 @@ func (n *Node) insertChildNode(
 		}
 
 		child := &Node{
-			typ:      ntCatchAll,
-			handlers: handlers,
+			typ: ntCatchAll,
 		}
 
 		n.children[ntCatchAll] = append(n.children[ntCatchAll], child)
 
-		return child, nil
+		return child, child.mergeHandlers(handlers, search)
 	}
 
 	// We're going to be searching for a wild node next,
@@ -278,32 +294,38 @@ func (n *Node) insertChildStaticNode(
 }
 
 // mergeHandlers merges method handlers into the node.
-// Returns an error if a method handler of the same method already exists, unless the pattern
-// has a query string or fragment. Those patterns can't be told apart by the request path,
-// so the existing handler is kept instead of failing the whole document.
+// The first handler of a method is the default one. Patterns with a query string are also added
+// to the query routes. Returns an error if a method handler of the same method already exists,
+// unless the pattern has a query string or fragment. If such a pattern can't be told apart
+// from an existing one, it is skipped instead of failing the whole document.
 func (n *Node) mergeHandlers(handlers map[string]MethodHandler, pattern string) error {
-	if len(n.handlers) == 0 {
-		n.handlers = handlers
-
-		return nil
+	if n.handlers == nil {
+		n.handlers = make(map[string]MethodHandler, len(handlers))
 	}
 
-	hasSuffix := HasURLSuffix(pattern)
+	suffix := findURLSuffix(pattern)
+	conditions := parseQueryConditions(suffix)
 
 	for method, handler := range handlers {
 		_, exists := n.handlers[method]
 		if !exists {
 			n.handlers[method] = handler
+		}
 
+		if len(conditions) > 0 {
+			exists = !n.addQueryRoute(method, handler, conditions)
+		}
+
+		if !exists {
 			continue
 		}
 
-		if !hasSuffix {
+		if suffix == "" {
 			return fmt.Errorf("%w: method %s", ErrDuplicatedRoutingPattern, method)
 		}
 
 		slog.Warn(
-			"ignored an operation because another one has the same method and path without the query string and fragment",
+			"ignored an operation because requests can not be told apart from another operation",
 			slog.String("method", method),
 			slog.String("pattern", pattern),
 			slog.String("existing_pattern", n.pattern),
@@ -383,6 +405,7 @@ func (n *Node) insertChildParamNode(
 func (r *Route) findRouteRecursive( //nolint:gocognit
 	search string,
 	method string,
+	query url.Values,
 	node *Node,
 	params map[string]string,
 ) (*MethodHandler, string) {
@@ -403,12 +426,12 @@ func (r *Route) findRouteRecursive( //nolint:gocognit
 				}
 
 				if remain == "" {
-					method := nd.findMethod(method)
+					method, pattern := nd.findMethod(method, query)
 					if method != nil {
-						return method, nd.pattern
+						return method, pattern
 					}
 				} else {
-					method, pattern := r.findRouteRecursive(remain, method, nd, params)
+					method, pattern := r.findRouteRecursive(remain, method, query, nd, params)
 					if method != nil {
 						return method, pattern
 					}
@@ -429,6 +452,7 @@ func (r *Route) findRouteRecursive( //nolint:gocognit
 				method, pattern := r.findRouteRecursive(
 					remain,
 					method,
+					query,
 					nd,
 					params,
 				)
@@ -440,24 +464,26 @@ func (r *Route) findRouteRecursive( //nolint:gocognit
 			}
 		default:
 			// catch-all nodes
-			return nds[0].findMethod(method), nds[0].pattern
+			return nds[0].findMethod(method, query)
 		}
 	}
 
 	return nil, ""
 }
 
-func (n *Node) findMethod(name string) *MethodHandler {
-	if len(n.handlers) == 0 {
-		return nil
+func (n *Node) findMethod(name string, query url.Values) (*MethodHandler, string) {
+	for _, route := range n.queryRoutes[name] {
+		if route.match(query) {
+			return &route.handler, route.pattern
+		}
 	}
 
 	h, ok := n.handlers[name]
 	if !ok {
-		return nil
+		return nil, ""
 	}
 
-	return &h
+	return &h, n.pattern
 }
 
 type nodes []*Node

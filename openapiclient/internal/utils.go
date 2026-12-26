@@ -97,12 +97,6 @@ func cutParamSegment(search string) (string, string) { //nolint:revive
 	return segment, remain
 }
 
-// HasURLSuffix checks if the route pattern may have a query string or a fragment.
-// Regular expressions of parameters can also contain these characters.
-func HasURLSuffix(pattern string) bool {
-	return strings.ContainsAny(pattern, "?#")
-}
-
 func startsWithURLSuffix(pattern string) bool {
 	return pattern != "" && (pattern[0] == '?' || pattern[0] == '#')
 }
