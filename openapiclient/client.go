@@ -123,9 +123,17 @@ func (pc *ProxyClient) init(
 
 	getEnv := pc.GetEnvFunc()
 
-	pc.authenticators, err = proxyhandler.NewOpenAPIv3Authenticator(
+	authOptions := pc.HTTPClientAuthenticatorOptions
+	authOptions.GetEnv = getEnv
+
+	// Token requests use the HTTP client of the API, so that its TLS and transport settings apply.
+	if authOptions.HTTPClient == nil {
+		authOptions.HTTPClient = pc.HTTPClient
+	}
+
+	pc.authenticators, err = proxyhandler.NewOpenAPIv3AuthenticatorWithOptions(
 		spec,
-		getEnv,
+		&authOptions,
 	)
 	if err != nil {
 		return err

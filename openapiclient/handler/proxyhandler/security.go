@@ -45,6 +45,24 @@ func NewOpenAPIv3Authenticator(
 	document *highv3.Document,
 	getEnv goenvconf.GetEnvFunc,
 ) (*OpenAPIAuthenticator, error) {
+	return NewOpenAPIv3AuthenticatorWithOptions(
+		document,
+		&authscheme.HTTPClientAuthenticatorOptions{
+			GetEnv: getEnv,
+		},
+	)
+}
+
+// NewOpenAPIv3AuthenticatorWithOptions creates an authenticator from an OpenAPI v3 document with options.
+// OAuth2 token requests are sent with the HTTP client of the options, or the default client if it is nil.
+func NewOpenAPIv3AuthenticatorWithOptions(
+	document *highv3.Document,
+	options *authscheme.HTTPClientAuthenticatorOptions,
+) (*OpenAPIAuthenticator, error) {
+	if options == nil {
+		options = authscheme.NewHTTPClientAuthenticatorOptions()
+	}
+
 	result := &OpenAPIAuthenticator{
 		securitySchemes:   make(map[string]authscheme.HTTPClientAuthenticator),
 		security:          document.Security,
@@ -63,7 +81,7 @@ func NewOpenAPIv3Authenticator(
 		key := iter.Key
 		security := iter.Value
 
-		authScheme, err := result.createAuthenticatorFromSecurityScheme(key, security, getEnv)
+		authScheme, err := result.createAuthenticatorFromSecurityScheme(key, security, options)
 		if err != nil {
 			return nil, httperror.HTTPError{
 				Type:     "about:blank",
@@ -184,15 +202,11 @@ func (NoopAuthenticator) Close() error {
 func (oaa *OpenAPIAuthenticator) createAuthenticatorFromSecurityScheme(
 	key string,
 	security *highv3.SecurityScheme,
-	getEnv goenvconf.GetEnvFunc,
+	authOptions *authscheme.HTTPClientAuthenticatorOptions,
 ) (authscheme.HTTPClientAuthenticator, error) {
 	securityType, err := oaschema.ParseSecuritySchemeType(security.Type)
 	if err != nil {
 		return nil, err
-	}
-
-	authOptions := &authscheme.HTTPClientAuthenticatorOptions{
-		GetEnv: getEnv,
 	}
 
 	switch securityType {
@@ -347,8 +361,13 @@ func (oaa *OpenAPIAuthenticator) createOAuthAuthenticator( //nolint:cyclop
 		tokenLocation.In = locationIn
 	}
 
-	if security.Scheme != "" {
+	switch {
+	case security.Scheme != "":
 		tokenLocation.Scheme = security.Scheme
+	case tokenLocation.In != authscheme.InHeader:
+		// The bearer prefix is an Authorization scheme. It does not belong in query or cookie values.
+		tokenLocation.Scheme = ""
+	default:
 	}
 
 	tokenURL := goenvconf.EnvString{}

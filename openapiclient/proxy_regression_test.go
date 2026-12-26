@@ -49,6 +49,18 @@ func newUpstreamClient(
 ) (*ProxyClient, *upstreamRequest) {
 	t.Helper()
 
+	return newUpstreamClientWithOptions(t, settings, spec, response)
+}
+
+func newUpstreamClientWithOptions(
+	t *testing.T,
+	settings string,
+	spec string,
+	response string,
+	options ...ClientOption,
+) (*ProxyClient, *upstreamRequest) {
+	t.Helper()
+
 	received := &upstreamRequest{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -74,7 +86,7 @@ spec:
 `+spec), &definition)
 	require.NoError(t, err)
 
-	client, err := NewProxyClient(context.Background(), &definition)
+	client, err := NewProxyClient(context.Background(), &definition, options...)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
 
