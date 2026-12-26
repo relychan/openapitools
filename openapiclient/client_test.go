@@ -43,6 +43,8 @@ import (
 )
 
 func TestProxyClient_RESTful(t *testing.T) {
+	t.Setenv("SERVER_URL", newJSONPlaceholderServer(t).URL)
+
 	configPath := "./testdata/jsonplaceholder.yaml"
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
@@ -166,6 +168,8 @@ func TestProxyClient_RESTful(t *testing.T) {
 }
 
 func TestRESTHandler_GraphQLServer(t *testing.T) {
+	t.Setenv("SERVER_URL", newRickAndMortyServer(t).URL)
+
 	configPath := "./testdata/rickandmortyapi.yaml"
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{

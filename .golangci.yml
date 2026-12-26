@@ -1,5 +1,10 @@
 version: "2"
 
+issues:
+  # Show every issue. By default, only 3 issues with the same text are reported.
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
 linters:
   default: all
   disable:
@@ -92,6 +97,10 @@ linters:
           disabled: true
         - name: flag-parameter
           disabled: true
+        # strings.Builder always returns a nil error.
+        - name: unhandled-error
+          arguments:
+            - 'strings\.Builder\..*'
     exhaustive:
       default-signifies-exhaustive: true
     nestif:

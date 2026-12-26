@@ -17,6 +17,7 @@ make test          # go test -v -race -timeout 3m -coverpkg=./... -coverprofile=
 make lint          # golangci-lint run
 make lint-fix      # golangci-lint run --fix
 make format        # gofmt -w -s .
+make vulncheck     # govulncheck for both modules
 make build-jsonschema  # regenerate jsonschema/openapitools.schema.json (uses Go workspaces)
 ```
 
