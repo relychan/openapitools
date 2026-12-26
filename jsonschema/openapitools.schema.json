@@ -179,14 +179,12 @@
     {
      "required": [
       "value"
-     ],
-     "title": "value"
+     ]
     },
     {
      "required": [
       "env"
-     ],
-     "title": "env"
+     ]
     }
    ],
    "properties": {
@@ -199,21 +197,20 @@
     }
    },
    "additionalProperties": false,
-   "type": "object"
+   "type": "object",
+   "description": "Either an arbitrary value literal value or an environment variable reference."
   },
   "EnvBool": {
    "anyOf": [
     {
      "required": [
       "value"
-     ],
-     "title": "value"
+     ]
     },
     {
      "required": [
       "env"
-     ],
-     "title": "env"
+     ]
     }
    ],
    "properties": {
@@ -227,21 +224,352 @@
     }
    },
    "additionalProperties": false,
-   "type": "object"
+   "type": "object",
+   "description": "Either a boolean literal value or an environment variable reference."
+  },
+  "EnvBoolSlice": {
+   "anyOf": [
+    {
+     "required": [
+      "value"
+     ]
+    },
+    {
+     "required": [
+      "env"
+     ]
+    }
+   ],
+   "properties": {
+    "value": {
+     "items": {
+      "type": "boolean"
+     },
+     "type": "array",
+     "description": "Default literal value if the env is empty"
+    },
+    "env": {
+     "type": "string",
+     "description": "Environment variable to be evaluated"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "description": "Either a boolean slice literal value or an environment variable reference."
+  },
+  "EnvDuration": {
+   "anyOf": [
+    {
+     "required": [
+      "value"
+     ]
+    },
+    {
+     "required": [
+      "env"
+     ]
+    }
+   ],
+   "properties": {
+    "value": {
+     "anyOf": [
+      {
+       "type": "string",
+       "pattern": "^[-+]?(0|((\\d+(\\.\\d*)?|\\.\\d+)(ns|us|µs|μs|ms|s|m|h))+)$",
+       "description": "Duration string, e.g. 300ms, 1.5h or 2h45m. Valid units are ns, us, ms, s, m, h"
+      },
+      {
+       "type": "integer",
+       "description": "Duration in nanoseconds"
+      }
+     ],
+     "description": "Default literal value if the env is empty",
+     "examples": [
+      "30s",
+      "1m30s",
+      "2h45m"
+     ]
+    },
+    "env": {
+     "type": "string",
+     "description": "Environment variable to be evaluated"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "description": "Either a duration literal value or an environment variable reference."
+  },
+  "EnvFloat": {
+   "anyOf": [
+    {
+     "required": [
+      "value"
+     ]
+    },
+    {
+     "required": [
+      "env"
+     ]
+    }
+   ],
+   "properties": {
+    "value": {
+     "type": "number",
+     "description": "Default literal value if the env is empty"
+    },
+    "env": {
+     "type": "string",
+     "description": "Environment variable to be evaluated"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "description": "Either a floating-point number literal value or an environment variable reference."
+  },
+  "EnvFloatSlice": {
+   "anyOf": [
+    {
+     "required": [
+      "value"
+     ]
+    },
+    {
+     "required": [
+      "env"
+     ]
+    }
+   ],
+   "properties": {
+    "value": {
+     "items": {
+      "type": "number"
+     },
+     "type": "array",
+     "description": "Default literal value if the env is empty"
+    },
+    "env": {
+     "type": "string",
+     "description": "Environment variable to be evaluated"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "description": "Either a floating-point number slice literal value or an environment variable reference."
+  },
+  "EnvInt": {
+   "anyOf": [
+    {
+     "required": [
+      "value"
+     ]
+    },
+    {
+     "required": [
+      "env"
+     ]
+    }
+   ],
+   "properties": {
+    "value": {
+     "type": "integer",
+     "description": "Default literal value if the env is empty"
+    },
+    "env": {
+     "type": "string",
+     "description": "Environment variable to be evaluated"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "description": "Either an integer literal value or an environment variable reference."
+  },
+  "EnvIntSlice": {
+   "anyOf": [
+    {
+     "required": [
+      "value"
+     ]
+    },
+    {
+     "required": [
+      "env"
+     ]
+    }
+   ],
+   "properties": {
+    "value": {
+     "items": {
+      "type": "integer"
+     },
+     "type": "array",
+     "description": "Default literal value if the env is empty"
+    },
+    "env": {
+     "type": "string",
+     "description": "Environment variable to be evaluated"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "description": "Either an integer slice literal value or an environment variable reference."
+  },
+  "EnvJSON": {
+   "anyOf": [
+    {
+     "required": [
+      "value"
+     ]
+    },
+    {
+     "required": [
+      "env"
+     ]
+    }
+   ],
+   "properties": {
+    "value": {
+     "description": "Default literal value if the env is empty"
+    },
+    "env": {
+     "type": "string",
+     "description": "Environment variable to be evaluated"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "description": "Either a JSON value literal value or an environment variable reference."
+  },
+  "EnvMapBool": {
+   "anyOf": [
+    {
+     "required": [
+      "value"
+     ]
+    },
+    {
+     "required": [
+      "env"
+     ]
+    }
+   ],
+   "properties": {
+    "value": {
+     "additionalProperties": {
+      "type": "boolean"
+     },
+     "type": "object",
+     "description": "Default literal value if the env is empty"
+    },
+    "env": {
+     "type": "string",
+     "description": "Environment variable to be evaluated"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "description": "Either a boolean map literal value or an environment variable reference."
+  },
+  "EnvMapFloat": {
+   "anyOf": [
+    {
+     "required": [
+      "value"
+     ]
+    },
+    {
+     "required": [
+      "env"
+     ]
+    }
+   ],
+   "properties": {
+    "value": {
+     "additionalProperties": {
+      "type": "number"
+     },
+     "type": "object",
+     "description": "Default literal value if the env is empty"
+    },
+    "env": {
+     "type": "string",
+     "description": "Environment variable to be evaluated"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "description": "Either a floating-point number map literal value or an environment variable reference."
+  },
+  "EnvMapInt": {
+   "anyOf": [
+    {
+     "required": [
+      "value"
+     ]
+    },
+    {
+     "required": [
+      "env"
+     ]
+    }
+   ],
+   "properties": {
+    "value": {
+     "additionalProperties": {
+      "type": "integer"
+     },
+     "type": "object",
+     "description": "Default literal value if the env is empty"
+    },
+    "env": {
+     "type": "string",
+     "description": "Environment variable to be evaluated"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "description": "Either an integer map literal value or an environment variable reference."
+  },
+  "EnvMapString": {
+   "anyOf": [
+    {
+     "required": [
+      "value"
+     ]
+    },
+    {
+     "required": [
+      "env"
+     ]
+    }
+   ],
+   "properties": {
+    "value": {
+     "additionalProperties": {
+      "type": "string"
+     },
+     "type": "object",
+     "description": "Default literal value if the env is empty"
+    },
+    "env": {
+     "type": "string",
+     "description": "Environment variable to be evaluated"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "description": "Either a string map literal value or an environment variable reference."
   },
   "EnvString": {
    "anyOf": [
     {
      "required": [
       "value"
-     ],
-     "title": "value"
+     ]
     },
     {
      "required": [
       "env"
-     ],
-     "title": "env"
+     ]
     }
    ],
    "properties": {
@@ -255,7 +583,66 @@
     }
    },
    "additionalProperties": false,
-   "type": "object"
+   "type": "object",
+   "description": "Either a string literal value or an environment variable reference."
+  },
+  "EnvStringSlice": {
+   "anyOf": [
+    {
+     "required": [
+      "value"
+     ]
+    },
+    {
+     "required": [
+      "env"
+     ]
+    }
+   ],
+   "properties": {
+    "value": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array",
+     "description": "Default literal value if the env is empty"
+    },
+    "env": {
+     "type": "string",
+     "description": "Environment variable to be evaluated"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "description": "Either a string slice literal value or an environment variable reference."
+  },
+  "EnvUUID": {
+   "anyOf": [
+    {
+     "required": [
+      "value"
+     ]
+    },
+    {
+     "required": [
+      "env"
+     ]
+    }
+   ],
+   "properties": {
+    "value": {
+     "type": "string",
+     "format": "uuid",
+     "description": "Default literal value if the env is empty"
+    },
+    "env": {
+     "type": "string",
+     "description": "Environment variable to be evaluated"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "description": "Either a UUID literal value or an environment variable reference."
   },
   "FieldMappingConfig": {
    "oneOf": [
@@ -383,6 +770,10 @@
      "minimum": 0,
      "description": "Default maximum timeout in seconds that is applied for all requests."
     },
+    "maxDecompressedSize": {
+     "type": "integer",
+     "description": "Maximum size in bytes of a response body after it is decompressed from the Content-Encoding header.\nIt protects the client from decompression bombs. Zero, negative or unset means no limit."
+    },
     "transport": {
      "$ref": "#/$defs/HTTPTransportConfig",
      "description": "Transport stores the http.Transport configuration for the http client."
@@ -430,12 +821,13 @@
        "type": "null"
       }
      ],
-     "description": "KeepAliveInterval is the time between keep-alive probes. If zero, a default value of 15 seconds is used."
+     "description": "KeepAliveInterval is the time between keep-alive probes. Defaults to 30 seconds.\nIf zero, a default value of 15 seconds is used."
     },
     "keepAliveCount": {
      "oneOf": [
       {
        "type": "integer",
+       "minimum": 0,
        "description": "KeepAliveCount is the maximum number of keep-alive probes that can go unanswered before dropping a connection.\nIf zero, a default value of 9 is used."
       },
       {
@@ -497,11 +889,13 @@
     },
     "interval": {
      "type": "integer",
+     "minimum": 0,
      "description": "Health check interval in seconds. Disabled if the interval is negative or equals 0. Default to 60 seconds",
      "default": 60
     },
     "timeout": {
      "type": "integer",
+     "minimum": 0,
      "description": "Timeout in seconds. Disabled if the timeout is negative or equals 0. Default to 5 seconds",
      "default": 5
     },
@@ -517,11 +911,13 @@
     },
     "successThreshold": {
      "type": "integer",
+     "minimum": 1,
      "description": "SuccessThreshold is the minimum consecutive successes for the probe to be considered successful after having failed. Defaults to 1. Minimum value is 1.",
      "default": 1
     },
     "failureThreshold": {
      "type": "integer",
+     "minimum": 1,
      "description": "Failure threshold. After a probe fails threshold times in a row, the HTTP client considers that the overall check has failed. Default to 5. Minimum value is 1",
      "default": 3
     }
@@ -538,7 +934,7 @@
     "maxAttempts": {
      "type": "integer",
      "minimum": 0,
-     "description": "Maximum number of retry attempts."
+     "description": "Maximum number of attempts, including the first request.\nFor example, 3 sends the request at most 3 times: the first request and 2 retries. 1 disables retries."
     },
     "delay": {
      "type": "integer",
@@ -556,7 +952,7 @@
       "type": "integer"
      },
      "type": "array",
-     "description": "HTTPStatus retries if the remote service returns one of these http status"
+     "description": "HTTPStatus lists the HTTP status codes to retry. If set, it replaces the default list:\n429 Too Many Requests and 5xx statuses except 501 Not Implemented."
     },
     "multiplier": {
      "type": "number",
@@ -565,11 +961,18 @@
     },
     "jitter": {
      "type": "integer",
-     "description": "For each retry delay, a random portion of the jitter will be added or subtracted to the delay.\nFor example: a jitter of 100 milliseconds will randomly add between -100 and 100 milliseconds to each retry delay.\nReplaces any previously configured jitter factor."
+     "minimum": 0,
+     "description": "For each retry delay, a random portion of the jitter will be added or subtracted to the delay.\nFor example: a jitter of 100 milliseconds will randomly add between -100 and 100 milliseconds to each retry delay.\nMust not be negative. Cannot be set together with jitterFactor."
     },
     "jitterFactor": {
      "type": "number",
-     "description": "For each retry delay, a random portion of the delay multiplied by the jitterFactor will be added or subtracted to the delay.\nFor example: a retry delay of 100 milliseconds and a jitterFactor of .25 will result in a random retry delay between 75 and 125 milliseconds.\nReplaces any previously configured jitter duration."
+     "maximum": 1,
+     "minimum": 0,
+     "description": "For each retry delay, a random portion of the delay multiplied by the jitterFactor will be added or subtracted to the delay.\nFor example: a retry delay of 100 milliseconds and a jitterFactor of .25 will result in a random retry delay between 75 and 125 milliseconds.\nMust be in between 0 and 1. Cannot be set together with jitter."
+    },
+    "retryNonIdempotent": {
+     "type": "boolean",
+     "description": "Also retry requests with non-idempotent methods, such as POST and PATCH.\nBy default, only requests with idempotent methods (GET, HEAD, OPTIONS, TRACE, PUT and DELETE)\nor with an Idempotency-Key header are retried, because the server may have processed a failed request."
     }
    },
    "additionalProperties": false,
@@ -602,7 +1005,7 @@
        "type": "null"
       }
      ],
-     "description": "Response header timeout, if non-zero, specifies the amount of time to wait for a server's response headers after fully writing the request (including its body, if any).\nThis time does not include the time to read the response body.\nThis timeout is used to cover cases where the tcp connection works but the server never answers."
+     "description": "Response header timeout, if non-zero, specifies the amount of time to wait for a server's response headers after fully writing the request (including its body, if any).\nThis time does not include the time to read the response body.\nThis timeout is used to cover cases where the tcp connection works but the server never answers.\nDefaults to 1 minute if the client has no timeout. Otherwise, the client timeout covers it, and there is no limit by default."
     },
     "tlsHandshakeTimeout": {
      "oneOf": [
@@ -624,12 +1027,13 @@
        "type": "null"
       }
      ],
-     "description": "Expect continue timeout, if non-zero, specifies the amount of time to wait for a server's first response headers after fully writing the request headers if the request has an \"Expect: 100-continue\" header."
+     "description": "Expect continue timeout, if non-zero, specifies the amount of time to wait for a server's first response headers after fully writing the request headers if the request has an \"Expect: 100-continue\" header.\nDefaults to 1 second."
     },
     "maxIdleConns": {
      "oneOf": [
       {
        "type": "integer",
+       "minimum": 0,
        "description": "MaxIdleConns controls the maximum number of idle (keep-alive) connections across all hosts. Zero means no limit."
       },
       {
@@ -641,7 +1045,8 @@
      "oneOf": [
       {
        "type": "integer",
-       "description": "MaxIdleConnsPerHost, if non-zero, controls the maximum idle (keep-alive) connections to keep per-host."
+       "minimum": 0,
+       "description": "MaxIdleConnsPerHost, if non-zero, controls the maximum idle (keep-alive) connections to keep per-host.\nDefaults to GOMAXPROCS + 1."
       },
       {
        "type": "null"
@@ -652,6 +1057,7 @@
      "oneOf": [
       {
        "type": "integer",
+       "minimum": 0,
        "description": "MaxConnsPerHost optionally limits the total number of connections per host, including connections in the dialing, active, and idle states.\nOn limit violation, dials will block. Zero means no limit."
       },
       {
@@ -663,6 +1069,7 @@
      "oneOf": [
       {
        "type": "integer",
+       "minimum": 0,
        "description": "MaxResponseHeaderBytes specifies a limit on how many response bytes are allowed in the server's response header.\nZero means to use a default limit."
       },
       {
@@ -674,6 +1081,7 @@
      "oneOf": [
       {
        "type": "integer",
+       "minimum": 0,
        "description": "ReadBufferSize specifies the size of the read buffer used when reading from the transport.\nIf zero, a default (currently 4KB) is used."
       },
       {
@@ -685,6 +1093,7 @@
      "oneOf": [
       {
        "type": "integer",
+       "minimum": 0,
        "description": "WriteBufferSize specifies the size of the write buffer used when writing to the transport.\nIf zero, a default (currently 4KB) is used."
       },
       {
@@ -852,6 +1261,11 @@
     "strict": {
      "type": "boolean",
      "description": "Enable or disable the strict validation mode."
+    },
+    "maxRequestBodySize": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Maximum size in bytes of request bodies that the HTTP handler accepts. Larger requests are rejected with the 413 status.\nThe size is unlimited if the value is zero or unset."
     }
    },
    "additionalProperties": false,
@@ -917,6 +1331,34 @@
     "target"
    ],
    "description": "Represents one or more changes to be applied to the target document at the location defined by the target JSONPath expression."
+  },
+  "ParseEnvError": {
+   "properties": {
+    "code": {
+     "type": "string",
+     "enum": [
+      "EmptyEnv",
+      "EmptyVar",
+      "ParseEnvFailed"
+     ],
+     "description": "Error code"
+    },
+    "detail": {
+     "type": "string",
+     "description": "Error detail"
+    },
+    "hint": {
+     "type": "string",
+     "description": "Hint to fix the error, e.g. the index of the slice item or the key of the map item"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "code",
+    "detail"
+   ],
+   "description": "Detailed error of parsing an environment variable."
   },
   "ProxyActionConfig": {
    "oneOf": [
@@ -1363,6 +1805,20 @@
       "template": {
        "type": "string",
        "description": "Template content to be transformed"
+      },
+      "maxOutputSize": {
+       "type": "integer",
+       "minimum": 0,
+       "description": "Maximum size of the template output in bytes. 0 or unset means no limit"
+      },
+      "missingKey": {
+       "type": "string",
+       "enum": [
+        "default",
+        "zero",
+        "error"
+       ],
+       "description": "What the template does when it reads a map key that does not exist. Defaults to 'default'"
       }
      },
      "type": "object",

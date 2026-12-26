@@ -127,6 +127,11 @@ func ValidateValue(typeSchema *base.Schema, value any) []httperror.ValidationErr
 		validationErrors = append(validationErrors, validateOneOf(typeSchema.OneOf, value)...)
 	}
 
+	notErr := validateNot(typeSchema.Not, value)
+	if notErr != nil {
+		validationErrors = append(validationErrors, *notErr)
+	}
+
 	return validationErrors
 }
 
@@ -288,12 +293,9 @@ func ValidateInteger[T int | int8 | int16 | int32 | int64 | uint | uint8 | uint1
 	typeSchema *base.Schema,
 	value T,
 ) []httperror.ValidationError {
-	if len(typeSchema.Type) > 0 && !slices.Contains(typeSchema.Type, oaschema.Integer) {
-		// An integer is also a valid number.
-		if slices.Contains(typeSchema.Type, oaschema.Number) {
-			return ValidateNumber(typeSchema, float64(value))
-		}
-
+	// Every integer is also a valid number.
+	if len(typeSchema.Type) > 0 && !slices.Contains(typeSchema.Type, oaschema.Integer) &&
+		!slices.Contains(typeSchema.Type, oaschema.Number) {
 		return []httperror.ValidationError{*InvalidTypeError(typeSchema.Type, oaschema.Integer)}
 	}
 
@@ -370,7 +372,7 @@ func ValidateArrayAndItems[T any](
 	}
 
 	itemSchema := typeSchema.Items.A.Schema()
-	if oaschema.IsSchemaTypeEmpty(itemSchema) {
+	if itemSchema == nil || (oaschema.IsSchemaTypeEmpty(itemSchema) && itemSchema.Not == nil) {
 		return errs
 	}
 

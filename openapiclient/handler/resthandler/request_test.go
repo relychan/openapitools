@@ -213,7 +213,7 @@ func TestPrepareRequest_NoCustomRequest_WithReaderBody(t *testing.T) {
 	req := newRESTRequest(http.MethodPost, "/api/data", body)
 	opts := newTestHandleOptions("http://example.com")
 
-	result, err := handler.prepareRequest(req, opts)
+	result, err := handler.prepareRequest(t.Context(), req, opts)
 	require.NoError(t, err)
 	assert.NotNil(t, result)
 }
@@ -223,7 +223,7 @@ func TestPrepareRequest_NoCustomRequest_NilBody(t *testing.T) {
 	req := newRESTRequest(http.MethodGet, "/api/data", nil)
 	opts := newTestHandleOptions("http://example.com")
 
-	result, err := handler.prepareRequest(req, opts)
+	result, err := handler.prepareRequest(t.Context(), req, opts)
 	require.NoError(t, err)
 	assert.NotNil(t, result)
 }
@@ -235,7 +235,7 @@ func TestPrepareRequest_ZeroCustomRequest(t *testing.T) {
 	req := newRESTRequest(http.MethodGet, "/api/data", nil)
 	opts := newTestHandleOptions("http://example.com")
 
-	result, err := handler.prepareRequest(req, opts)
+	result, err := handler.prepareRequest(t.Context(), req, opts)
 	require.NoError(t, err)
 	assert.NotNil(t, result)
 }
@@ -253,7 +253,7 @@ func TestTransformRequest_OverridesURLAndMethod(t *testing.T) {
 	req := newRESTRequest(http.MethodGet, "/old/path", nil)
 	opts := newTestHandleOptions("http://example.com")
 
-	result, err := handler.transformRequest(req, opts)
+	result, err := handler.transformRequest(t.Context(), req, opts)
 	require.NoError(t, err)
 	assert.NotNil(t, result)
 	assert.Equal(t, http.MethodPut, result.Method())
@@ -282,7 +282,7 @@ func TestTransformRequest_WithHeaderParam(t *testing.T) {
 	req := proxyhandler.NewRequest(http.MethodGet, u, header, nil)
 	opts := newTestHandleOptions("http://example.com")
 
-	result, err := handler.transformRequest(req, opts)
+	result, err := handler.transformRequest(t.Context(), req, opts)
 	require.NoError(t, err)
 	assert.NotNil(t, result)
 	assert.Equal(t, "Bearer token123", result.Header().Get("Authorization"))
@@ -308,7 +308,7 @@ func TestTransformRequest_WithQueryParam(t *testing.T) {
 	req := newRESTRequestWithQuery(http.MethodGet, "/api/items?limit=20", nil)
 	opts := newTestHandleOptions("http://example.com")
 
-	result, err := handler.transformRequest(req, opts)
+	result, err := handler.transformRequest(t.Context(), req, opts)
 	require.NoError(t, err)
 	assert.NotNil(t, result)
 }
@@ -325,7 +325,7 @@ func TestTransformRequest_ForwardsAllQueryParams(t *testing.T) {
 	req := newRESTRequestWithQuery(http.MethodGet, "/api/items?foo=bar&baz=qux", nil)
 	opts := newTestHandleOptions("http://example.com")
 
-	result, err := handler.transformRequest(req, opts)
+	result, err := handler.transformRequest(t.Context(), req, opts)
 	require.NoError(t, err)
 	assert.NotNil(t, result)
 	assert.Contains(t, result.URL(), "foo=bar")
@@ -344,7 +344,7 @@ func TestTransformRequest_DoesNotForwardQueryParamsWhenDisabled(t *testing.T) {
 	req := newRESTRequestWithQuery(http.MethodGet, "/api/items?secret=abc", nil)
 	opts := newTestHandleOptions("http://example.com")
 
-	result, err := handler.transformRequest(req, opts)
+	result, err := handler.transformRequest(t.Context(), req, opts)
 	require.NoError(t, err)
 	assert.NotNil(t, result)
 	assert.NotContains(t, result.URL(), "secret=abc")
@@ -364,7 +364,7 @@ func TestTransformRequest_WithJSONBody(t *testing.T) {
 	req := newRESTRequest(http.MethodPost, "/api/users", body)
 	opts := newTestHandleOptions("http://example.com")
 
-	result, err := handler.transformRequest(req, opts)
+	result, err := handler.transformRequest(t.Context(), req, opts)
 	require.NoError(t, err)
 	assert.NotNil(t, result)
 }
@@ -383,7 +383,7 @@ func TestTransformRequest_WithReaderBody(t *testing.T) {
 	req := newRESTRequest(http.MethodPost, "/api/data", reader)
 	opts := newTestHandleOptions("http://example.com")
 
-	result, err := handler.transformRequest(req, opts)
+	result, err := handler.transformRequest(t.Context(), req, opts)
 	require.NoError(t, err)
 	assert.NotNil(t, result)
 }

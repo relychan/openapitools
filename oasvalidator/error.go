@@ -382,6 +382,15 @@ func OneOfMultipleMatchedError(indexes []int) *httperror.ValidationError {
 	}
 }
 
+// NotSchemaMatchedError returns a validation error when a value matches the schema of the not keyword.
+func NotSchemaMatchedError() *httperror.ValidationError {
+	return &httperror.ValidationError{
+		Code:   ErrCodeValidationError,
+		Detail: "The value must not match the schema in not",
+		Hint:   "/not",
+	}
+}
+
 // AllOfEnumMismatchedError returns a validation error when the enums of allOf schemas have no common value.
 func AllOfEnumMismatchedError() *httperror.ValidationError {
 	return &httperror.ValidationError{

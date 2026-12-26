@@ -16,6 +16,7 @@ package openapiclient
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/hasura/goenvconf"
 	highv3 "github.com/pb33f/libopenapi/datamodel/high/v3"
@@ -30,7 +31,8 @@ func BuildMetadataTree(
 ) (*internal.Node, error) {
 	rootNode := new(internal.Node)
 
-	if document.Paths.PathItems == nil {
+	// Paths are optional since OpenAPI 3.1.
+	if document.Paths == nil || document.Paths.PathItems == nil {
 		return rootNode, nil
 	}
 
@@ -38,10 +40,22 @@ func BuildMetadataTree(
 		GetEnv: getEnv,
 	}
 
-	for pathItem := document.Paths.PathItems.Oldest(); pathItem != nil; pathItem = pathItem.Next() {
-		_, err := rootNode.InsertRoute(document, pathItem.Key, pathItem.Value, options)
+	// Many documents put a query string or a fragment in the path, e.g. /pets?type=dog or /#Action=List.
+	// Insert the most general paths first so that they are the default of requests without a matching query.
+	patterns := slices.SortedStableFunc(
+		document.Paths.PathItems.KeysFromOldest(),
+		internal.ComparePatternSuffix,
+	)
+
+	for _, pattern := range patterns {
+		_, err := rootNode.InsertRoute(
+			document,
+			pattern,
+			document.Paths.PathItems.Value(pattern),
+			options,
+		)
 		if err != nil {
-			return nil, fmt.Errorf("failed to insert route %s: %w", pathItem.Key, err)
+			return nil, fmt.Errorf("failed to insert route %s: %w", pattern, err)
 		}
 	}
 

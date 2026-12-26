@@ -144,7 +144,7 @@ func (pc *ProxyClient) findRoute(
 		}
 	}
 
-	route, routeError := pc.node.FindRoute(requestPath, request.Method())
+	route, routeError := pc.node.FindRouteWithQuery(requestPath, request.Method(), request.Query())
 	if routeError != nil {
 		span.SetStatus(codes.Error, routeError.Detail)
 		span.RecordError(routeError)
@@ -172,6 +172,13 @@ func (*ProxyClient) handleError(
 ) (int, error) {
 	span.SetStatus(codes.Error, "proxy failed")
 	span.RecordError(err)
+
+	maxBytesErr, ok := errors.AsType[*http.MaxBytesError](err)
+	if ok {
+		respError := newRequestBodyTooLargeError(requestPath, maxBytesErr.Limit)
+
+		return respError.Status, respError
+	}
 
 	rfc9457Error, ok := errors.AsType[*httperror.HTTPError](err)
 	if ok {

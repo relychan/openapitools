@@ -16,6 +16,7 @@ package internal
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/pb33f/libopenapi/datamodel/high/base"
 	highv3 "github.com/pb33f/libopenapi/datamodel/high/v3"
@@ -81,4 +82,23 @@ L:
 	}
 
 	return search[0:endPathIndex], search[endPathIndex+1:]
+}
+
+// cutPatternSegment cuts the first segment of the pattern.
+// The query string or fragment of the segment is kept in the remaining pattern.
+func cutPatternSegment(search string) (string, string) { //nolint:revive
+	segment, remain, _ := strings.Cut(search, "/")
+
+	suffix := findURLSuffix(segment)
+	if suffix != "" {
+		endIndex := len(segment) - len(suffix)
+
+		return search[:endIndex], search[endIndex:]
+	}
+
+	return segment, remain
+}
+
+func startsWithURLSuffix(pattern string) bool {
+	return pattern != "" && (pattern[0] == '?' || pattern[0] == '#')
 }

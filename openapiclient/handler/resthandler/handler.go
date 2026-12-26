@@ -110,6 +110,16 @@ func (*RESTfulHandler) Type() proxyhandler.ProxyActionType {
 	return ProxyActionTypeREST
 }
 
+// CanForwardJSONBody checks if the JSON request body can be forwarded as a stream.
+func (re *RESTfulHandler) CanForwardJSONBody() bool {
+	if re.customRequest != nil && !re.customRequest.IsZero() {
+		return false
+	}
+
+	return re.request == nil || re.request.ContentType == "" ||
+		httpheader.IsContentTypeJSON(re.request.ContentType)
+}
+
 // Handle resolves the HTTP request and proxies that request to the remote server.
 func (re *RESTfulHandler) Handle(
 	ctx context.Context,
@@ -150,7 +160,7 @@ func (re *RESTfulHandler) handleRequest(
 		attribute.String("proxy.type", string(re.Type())),
 	)
 
-	req, err := re.prepareRequest(request, options)
+	req, err := re.prepareRequest(ctx, request, options)
 	if err != nil {
 		re.printRequestLog(
 			ctx,

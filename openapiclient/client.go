@@ -52,6 +52,10 @@ func NewProxyClient(
 		return nil, ErrMetadataRequired
 	}
 
+	if metadata.Settings != nil && metadata.Settings.MaxRequestBodySize < 0 {
+		return nil, ErrInvalidMaxRequestBodySize
+	}
+
 	client := &ProxyClient{
 		defaultHeaders: map[string]string{},
 		settings:       metadata.Settings,
@@ -119,9 +123,17 @@ func (pc *ProxyClient) init(
 
 	getEnv := pc.GetEnvFunc()
 
-	pc.authenticators, err = proxyhandler.NewOpenAPIv3Authenticator(
+	authOptions := pc.HTTPClientAuthenticatorOptions
+	authOptions.GetEnv = getEnv
+
+	// Token requests use the HTTP client of the API, so that its TLS and transport settings apply.
+	if authOptions.HTTPClient == nil {
+		authOptions.HTTPClient = pc.HTTPClient
+	}
+
+	pc.authenticators, err = proxyhandler.NewOpenAPIv3AuthenticatorWithOptions(
 		spec,
-		getEnv,
+		&authOptions,
 	)
 	if err != nil {
 		return err
@@ -221,8 +233,13 @@ func (pc *ProxyClient) initServer(
 		return nil, nil
 	}
 
+	httpClient, err := pc.newServerHTTPClient(server)
+	if err != nil {
+		return nil, fmt.Errorf("server %s: %w", serverURL, err)
+	}
+
 	host, err := loadbalancer.NewHost(
-		pc.HTTPClient,
+		httpClient,
 		serverURL,
 		loadbalancer.WithHTTPHealthCheckPolicyBuilder(healthCheckBuilder),
 	)

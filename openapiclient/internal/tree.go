@@ -16,8 +16,11 @@
 package internal
 
 import (
+	"cmp"
 	"fmt"
+	"log/slog"
 	"maps"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -35,6 +38,7 @@ type nodeType uint8
 
 const (
 	ntStatic   nodeType = iota // /home
+	ntMixed                    // /{id}.json
 	ntRegexp                   // /{id:[0-9]+}
 	ntParam                    // /{user}
 	ntCatchAll                 // /api/v1/*
@@ -50,8 +54,15 @@ type MethodHandler struct {
 type Node struct {
 	handlers map[string]MethodHandler
 
+	// queryRoutes are operations by method whose pattern has a query string,
+	// from the most to the least specific one.
+	queryRoutes map[string][]*queryRoute
+
 	// regexp matcher for regexp nodes
 	rex *regexp.Regexp
+
+	// matcher for segments that mix parameters and static text
+	mixed *mixedSegment
 
 	// key represents the static key
 	key string
@@ -63,7 +74,7 @@ type Node struct {
 	// in groups of the node type.
 	children [ntCatchAll + 1]nodes
 
-	// node type: static, regexp, param, catchAll
+	// node type: static, mixed, regexp, param, catchAll
 	typ nodeType
 }
 
@@ -79,14 +90,25 @@ func (n *Node) InsertRoute(
 		return nil, err
 	}
 
-	if node != nil && node.pattern == "" {
-		node.pattern = pattern
+	if node != nil {
+		node.setPattern(pattern)
 	}
 
 	return node, err
 }
 
+// FindRoute finds the route by the request path and method.
 func (n *Node) FindRoute(path string, method string) (*Route, *httperror.HTTPError) {
+	return n.FindRouteWithQuery(path, method, nil)
+}
+
+// FindRouteWithQuery finds the route by the request path and method. If many operations have
+// the same path and method, the one whose query string matches the request best is selected.
+func (n *Node) FindRouteWithQuery(
+	path string,
+	method string,
+	query url.Values,
+) (*Route, *httperror.HTTPError) {
 	route := &Route{}
 	rawParams := make(map[string]string)
 
@@ -94,11 +116,17 @@ func (n *Node) FindRoute(path string, method string) (*Route, *httperror.HTTPErr
 	m, pattern := route.findRouteRecursive(
 		strings.TrimLeft(path, "/"),
 		method,
+		query,
 		n,
 		rawParams,
 	)
 
 	if m == nil {
+		allowedMethods := n.AllowedMethods(path)
+		if len(allowedMethods) > 0 {
+			return nil, newMethodNotAllowedError(method, allowedMethods)
+		}
+
 		return nil, httperror.NewNotFoundError()
 	}
 
@@ -117,12 +145,23 @@ func (n *Node) FindRoute(path string, method string) (*Route, *httperror.HTTPErr
 	return route, nil
 }
 
+// AllowedMethods returns sorted methods of all routes that match the path.
+func (n *Node) AllowedMethods(path string) []string {
+	methods := map[string]struct{}{}
+	route := &Route{allowedMethods: methods}
+
+	// No operation has an empty method, so all routes of the path are visited.
+	route.findRouteRecursive(strings.TrimLeft(path, "/"), "", nil, n, map[string]string{})
+
+	return slices.Sorted(maps.Keys(methods))
+}
+
 // String implements the fmt.Stringer interface to print debug data.
 func (n Node) String() string {
 	switch n.typ {
 	case ntCatchAll:
 		return "*"
-	case ntStatic:
+	case ntStatic, ntMixed:
 		return n.key
 	case ntParam:
 		return "{" + n.key + "}"
@@ -143,7 +182,7 @@ func (n *Node) insertChildNode(
 	search := strings.TrimPrefix(pattern, "/")
 
 	// Handle key exhaustion
-	if search == "" {
+	if search == "" || startsWithURLSuffix(search) {
 		childIndex := slices.IndexFunc(n.children[ntStatic], func(child *Node) bool {
 			return child.key == ""
 		})
@@ -165,7 +204,7 @@ func (n *Node) insertChildNode(
 		}
 
 		if len(handlers) > 0 {
-			err := child.mergeHandlers(handlers)
+			err := child.mergeHandlers(handlers, search)
 			if err != nil {
 				return nil, err
 			}
@@ -183,12 +222,14 @@ func (n *Node) insertChildNode(
 	}
 
 	if search[0] == '*' {
+		hasSuffix := startsWithURLSuffix(search[1:])
+
 		// wildcard must be placed at the edge.
-		if len(search) > 1 {
+		if len(search) > 1 && !hasSuffix {
 			return nil, ErrWildcardMustBeLast
 		}
 
-		if len(n.children[ntCatchAll]) > 0 {
+		if len(n.children[ntCatchAll]) > 0 && !hasSuffix {
 			return nil, ErrDuplicatedRoutingPattern
 		}
 
@@ -197,18 +238,33 @@ func (n *Node) insertChildNode(
 			return nil, err
 		}
 
-		if len(handlers) == 0 {
-			return nil, nil
+		if len(n.children[ntCatchAll]) > 0 {
+			child := n.children[ntCatchAll][0]
+
+			return child, child.mergeHandlers(handlers, search)
 		}
 
 		child := &Node{
-			typ:      ntCatchAll,
-			handlers: handlers,
+			typ: ntCatchAll,
 		}
 
 		n.children[ntCatchAll] = append(n.children[ntCatchAll], child)
 
-		return child, nil
+		return child, child.mergeHandlers(handlers, search)
+	}
+
+	segment, remain := cutPatternSegment(search)
+
+	mixed, err := parseMixedSegment(segment)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", segment, err)
+	}
+
+	if mixed != nil {
+		child := n.getOrCreateMixedNode(segment, mixed)
+		paramKeys = append(paramKeys, mixed.paramNames()...)
+
+		return child.insertChildNode(document, remain, operations, paramKeys, options)
 	}
 
 	// We're going to be searching for a wild node next,
@@ -249,7 +305,8 @@ func (n *Node) insertChildStaticNode(
 		n.children[ntStatic].Sort()
 	}
 
-	if remain != "" {
+	// The trailing slash of a static path is ignored, with or without a query string or fragment.
+	if remain != "" && !startsWithURLSuffix(remain) {
 		return child.insertChildNode(document, remain, operations, paramKeys, options)
 	}
 
@@ -261,7 +318,7 @@ func (n *Node) insertChildStaticNode(
 
 	if len(handlers) > 0 {
 		// Patterns with and without the trailing slash (e.g. /pets and /pets/) share the same node.
-		err := child.mergeHandlers(handlers)
+		err := child.mergeHandlers(handlers, search)
 		if err != nil {
 			return nil, err
 		}
@@ -273,21 +330,43 @@ func (n *Node) insertChildStaticNode(
 }
 
 // mergeHandlers merges method handlers into the node.
-// Returns an error if a method handler of the same method already exists.
-func (n *Node) mergeHandlers(handlers map[string]MethodHandler) error {
-	if len(n.handlers) == 0 {
-		n.handlers = handlers
-
-		return nil
+// The first handler of a method is the default one. Patterns with a query string are also added
+// to the query routes. Returns an error if a method handler of the same method already exists,
+// unless the pattern has a query string or fragment. If such a pattern can't be told apart
+// from an existing one, it is skipped instead of failing the whole document.
+func (n *Node) mergeHandlers(handlers map[string]MethodHandler, pattern string) error {
+	if n.handlers == nil {
+		n.handlers = make(map[string]MethodHandler, len(handlers))
 	}
 
-	for method := range handlers {
-		if _, exists := n.handlers[method]; exists {
+	suffix := findURLSuffix(pattern)
+	conditions := parseQueryConditions(suffix)
+
+	for method, handler := range handlers {
+		_, exists := n.handlers[method]
+		if !exists {
+			n.handlers[method] = handler
+		}
+
+		if len(conditions) > 0 {
+			exists = !n.addQueryRoute(method, handler, conditions)
+		}
+
+		if !exists {
+			continue
+		}
+
+		if suffix == "" {
 			return fmt.Errorf("%w: method %s", ErrDuplicatedRoutingPattern, method)
 		}
-	}
 
-	maps.Copy(n.handlers, handlers)
+		slog.Warn(
+			"ignored an operation because requests can not be told apart from another operation",
+			slog.String("method", method),
+			slog.String("pattern", pattern),
+			slog.String("existing_pattern", n.pattern),
+		)
+	}
 
 	return nil
 }
@@ -299,7 +378,7 @@ func (n *Node) insertChildParamNode(
 	paramKeys []string,
 	options *proxyhandler.InsertRouteOptions,
 ) (*Node, error) {
-	rawSegment, remain, _ := strings.Cut(search, "/")
+	rawSegment, remain := cutPatternSegment(search)
 
 	segment, err := patNextSegment(rawSegment)
 	if err != nil {
@@ -362,6 +441,7 @@ func (n *Node) insertChildParamNode(
 func (r *Route) findRouteRecursive( //nolint:gocognit
 	search string,
 	method string,
+	query url.Values,
 	node *Node,
 	params map[string]string,
 ) (*MethodHandler, string) {
@@ -382,15 +462,29 @@ func (r *Route) findRouteRecursive( //nolint:gocognit
 				}
 
 				if remain == "" {
-					method := nd.findMethod(method)
-					if method != nil {
-						return method, nd.pattern
-					}
-				} else {
-					method, pattern := r.findRouteRecursive(remain, method, nd, params)
+					method, pattern := r.findMethod(nd, method, query)
 					if method != nil {
 						return method, pattern
 					}
+				} else {
+					method, pattern := r.findRouteRecursive(remain, method, query, nd, params)
+					if method != nil {
+						return method, pattern
+					}
+				}
+			}
+		case ntMixed:
+			for _, nd := range nds {
+				values := nd.mixed.match(left)
+				if values == nil {
+					continue
+				}
+
+				method, pattern := r.findRouteRecursive(remain, method, query, nd, params)
+				if method != nil {
+					maps.Copy(params, values)
+
+					return method, pattern
 				}
 			}
 		case ntParam, ntRegexp:
@@ -408,6 +502,7 @@ func (r *Route) findRouteRecursive( //nolint:gocognit
 				method, pattern := r.findRouteRecursive(
 					remain,
 					method,
+					query,
 					nd,
 					params,
 				)
@@ -419,24 +514,37 @@ func (r *Route) findRouteRecursive( //nolint:gocognit
 			}
 		default:
 			// catch-all nodes
-			return nds[0].findMethod(method), nds[0].pattern
+			return r.findMethod(nds[0], method, query)
 		}
 	}
 
 	return nil, ""
 }
 
-func (n *Node) findMethod(name string) *MethodHandler {
-	if len(n.handlers) == 0 {
-		return nil
+// findMethod finds the method of the node, and collects its methods if the route requires them.
+func (r *Route) findMethod(node *Node, name string, query url.Values) (*MethodHandler, string) {
+	if r.allowedMethods != nil {
+		for method := range node.handlers {
+			r.allowedMethods[method] = struct{}{}
+		}
+	}
+
+	return node.findMethod(name, query)
+}
+
+func (n *Node) findMethod(name string, query url.Values) (*MethodHandler, string) {
+	for _, route := range n.queryRoutes[name] {
+		if route.match(query) {
+			return &route.handler, route.pattern
+		}
 	}
 
 	h, ok := n.handlers[name]
 	if !ok {
-		return nil
+		return nil, ""
 	}
 
-	return &h
+	return &h, n.pattern
 }
 
 type nodes []*Node
@@ -444,6 +552,10 @@ type nodes []*Node
 // Sort the list of nodes by label.
 func (ns nodes) Sort() {
 	slices.SortFunc(ns, func(a, b *Node) int {
+		if a.mixed != nil && b.mixed != nil {
+			return cmp.Or(a.mixed.compareSpecificity(b.mixed), strings.Compare(a.key, b.key))
+		}
+
 		if a.typ == b.typ {
 			return strings.Compare(a.key, b.key)
 		}
@@ -541,17 +653,12 @@ func patNextSegment(pattern string) (*patNextSegmentResult, error) {
 		Regexp:    rePattern,
 	}
 
-	if endIndex == len(pattern)-1 {
+	// Leaf node with query or fragment params are valid.
+	if endIndex == len(pattern)-1 || startsWithURLSuffix(pattern[endIndex+1:]) {
 		return result, nil
 	}
 
-	switch pattern[endIndex+1] {
-	case '?', '#':
-		// Leaf node with query or fragment params are valid.
-		return result, nil
-	default:
-		return nil, ErrInvalidParamPattern
-	}
+	return nil, ErrInvalidParamPattern
 }
 
 func validateURLParams(

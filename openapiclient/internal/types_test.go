@@ -151,19 +151,24 @@ func TestNodeType(t *testing.T) {
 			expected: 0,
 		},
 		{
+			name:     "ntMixed",
+			nodeType: ntMixed,
+			expected: 1,
+		},
+		{
 			name:     "ntRegexp",
 			nodeType: ntRegexp,
-			expected: 1,
+			expected: 2,
 		},
 		{
 			name:     "ntParam",
 			nodeType: ntParam,
-			expected: 2,
+			expected: 3,
 		},
 		{
 			name:     "ntCatchAll",
 			nodeType: ntCatchAll,
-			expected: 3,
+			expected: 4,
 		},
 	}
 

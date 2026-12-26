@@ -11,7 +11,7 @@ settings:
 spec:
   openapi: "3.2.0"
   servers:
-    - url: https://jsonplaceholder.typicode.com
+    - url: "{SERVER_URL}"
   paths:
     /albums:
       get:

@@ -255,7 +255,7 @@ func (*identityTransformer) IsZero() bool { return false }
 
 func (*identityTransformer) Type() transformtypes.TransformTemplateType { return "identity" }
 
-func (it *identityTransformer) Transform(data any) (any, error) {
+func (it *identityTransformer) Transform(_ context.Context, data any) (any, error) {
 	it.called = true
 
 	return data, nil

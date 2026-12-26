@@ -24,11 +24,17 @@ import (
 var tracer = gotel.NewTracer("openapitools")
 
 var (
+	// ErrServerTLSUnsupported occurs when a server has a TLS config but the transport of the custom HTTP client
+	// is not an [http.Transport], so the TLS config can not be applied.
+	ErrServerTLSUnsupported = errors.New(
+		"x-rely-server-tls requires the transport of the HTTP client to be *http.Transport",
+	)
 	ErrServerURLRequired = errors.New("server url is required")
 	ErrMetadataRequired  = errors.New("metadata for the proxy client is required")
 	ErrNoAvailableServer = errors.New(
 		"failed to initialize servers. Require at least 1 server has URL",
 	)
+	ErrInvalidMaxRequestBodySize = errors.New("maxRequestBodySize must not be negative")
 )
 
 type tracingResponseWriter interface {

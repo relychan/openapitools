@@ -31,6 +31,7 @@ import (
 	"github.com/relychan/goutils/httpheader"
 	"github.com/relychan/openapitools/oaschema"
 	"github.com/relychan/openapitools/oasvalidator"
+	"github.com/relychan/openapitools/oasvalidator/contentdecoder"
 	"github.com/relychan/openapitools/openapiclient/handler/proxyhandler"
 	"github.com/vektah/gqlparser/v2/ast"
 	"go.opentelemetry.io/otel/trace"
@@ -156,9 +157,7 @@ func (ge *GraphQLHandler) Handle(
 	defer goutils.CloseResponse(resp)
 
 	if ge.customResponse == nil || ge.customResponse.IsZero() {
-		var respBody any
-
-		err := json.NewDecoder(resp.Body).Decode(&respBody)
+		respBody, err := contentdecoder.DecodeJSON(resp.Body)
 		if err != nil {
 			return resp, nil, newGraphQLResponseEncodeError(
 				oasvalidator.ErrCodeResponseTransformError,

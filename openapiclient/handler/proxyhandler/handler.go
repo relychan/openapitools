@@ -47,6 +47,13 @@ type ProxyHandler interface {
 	) (*http.Response, error)
 }
 
+// RequestBodyForwarder is optionally implemented by handlers that can forward the request body
+// to the remote server without decoding it.
+type RequestBodyForwarder interface {
+	// CanForwardJSONBody checks if the JSON request body can be forwarded as a stream.
+	CanForwardJSONBody() bool
+}
+
 // NewProxyHandlerOptions hold request options for the proxy handler.
 type NewProxyHandlerOptions struct {
 	Method string

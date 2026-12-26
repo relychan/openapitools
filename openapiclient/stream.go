@@ -27,7 +27,11 @@ func (pc *ProxyClient) ServeHTTP(
 	writer http.ResponseWriter,
 	request *http.Request,
 ) {
+	// The original writer is required to close the connection if the body is too large.
+	pc.limitRequestBody(writer, request)
+
 	writer = newTrackingResponseWriter(writer)
+	setNoSniffHeader(writer)
 
 	spanName := pc.buildSpanName("Stream", request.URL.Path)
 
@@ -41,14 +45,14 @@ func (pc *ProxyClient) ServeHTTP(
 
 	req := proxyhandler.NewRequest(request.Method, request.URL, request.Header, nil)
 
-	route, notFoundErr := pc.findRoute(span, req)
-	if notFoundErr != nil {
-		writeErrorResponse(ctx, writer, notFoundErr.Status, notFoundErr)
+	route, routeErr := pc.findRoute(span, req)
+	if routeErr != nil {
+		pc.writeRouteErrorResponse(ctx, writer, req, routeErr)
 
 		return
 	}
 
-	requestBody, err := parseHTTPRequestBody(route, writer, request)
+	requestBody, err := pc.parseHTTPRequestBody(route, writer, request)
 	if err != nil {
 		span.SetStatus(codes.Error, "failed to parse request body")
 		span.RecordError(err)
@@ -92,6 +96,7 @@ func (pc *ProxyClient) Stream(
 	request *proxyhandler.Request,
 ) (*http.Response, error) {
 	writer = newTrackingResponseWriter(writer)
+	setNoSniffHeader(writer)
 
 	spanName := pc.buildSpanName("Stream", request.Path())
 
@@ -103,11 +108,11 @@ func (pc *ProxyClient) Stream(
 		semconv.URLOriginal(request.URL()),
 	)
 
-	route, notFoundErr := pc.findRoute(span, request)
-	if notFoundErr != nil {
-		writeErrorResponse(ctx, writer, notFoundErr.Status, notFoundErr)
+	route, routeErr := pc.findRoute(span, request)
+	if routeErr != nil {
+		pc.writeRouteErrorResponse(ctx, writer, request, routeErr)
 
-		return nil, notFoundErr
+		return nil, routeErr
 	}
 
 	validationErr := validateRequest(route, request, nil)

@@ -378,6 +378,7 @@ func TestRouteFindingEdgeCases(t *testing.T) {
 			path:       "/posts/123",
 			method:     http.MethodDelete,
 			shouldFind: false,
+			statusCode: http.StatusMethodNotAllowed,
 		},
 		{
 			name:       "path_not_found",
@@ -632,7 +633,7 @@ func TestComplexRoutingScenarios(t *testing.T) {
 
 		// Method not defined should not be found
 		r, err := node.FindRoute("/posts/123", http.MethodHead)
-		assert.Equal(t, http.StatusNotFound, err.Status)
+		assert.Equal(t, http.StatusMethodNotAllowed, err.Status)
 		assert.True(t, r == nil)
 	})
 
@@ -799,7 +800,7 @@ func TestAdditionalOperationsWithNilValue(t *testing.T) {
 	assert.True(t, r != nil)
 
 	r, err = node.FindRoute("/mixed", "NIL")
-	assert.Equal(t, http.StatusNotFound, err.Status)
+	assert.Equal(t, http.StatusMethodNotAllowed, err.Status)
 	assert.True(t, r == nil, "nil operation should not be registered")
 }
 
@@ -1006,7 +1007,7 @@ func TestFindMethodEdgeCases(t *testing.T) {
 
 	// Find non-existing method
 	r, err = node.FindRoute("/test", http.MethodDelete)
-	assert.Equal(t, http.StatusNotFound, err.Status)
+	assert.Equal(t, http.StatusMethodNotAllowed, err.Status)
 	assert.True(t, r == nil)
 }
 
@@ -1346,7 +1347,7 @@ func TestFindRouteWithNoMatch(t *testing.T) {
 
 	// Try to find with wrong method
 	r, err = node.FindRoute("/users", http.MethodPost)
-	assert.ErrorContains(t, err, "404")
+	assert.ErrorContains(t, err, "405")
 	assert.True(t, r == nil)
 }
 

@@ -9,6 +9,7 @@ import (
 	"github.com/pb33f/libopenapi/datamodel/high/base"
 	highv3 "github.com/pb33f/libopenapi/datamodel/high/v3"
 	"github.com/pb33f/libopenapi/orderedmap"
+	"github.com/relychan/openapitools/oaschema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -390,4 +391,73 @@ enum: [a]
 allOf:
   - enum: [b]`)
 	assert.NotEmpty(t, ValidateSchema(disjoint))
+}
+
+func TestValidateValue_IntegerAndNumber(t *testing.T) {
+	testCases := []struct {
+		Name  string
+		Types []string
+		Value any
+		Valid bool
+	}{
+		{"json_integer", []string{oaschema.Integer}, float64(5), true},
+		{"json_integer_exponent", []string{oaschema.Integer}, float64(1e20), true},
+		{"json_negative_integer", []string{oaschema.Integer}, float64(-5), true},
+		{"json_fraction_as_integer", []string{oaschema.Integer}, 5.5, false},
+		{"json_nullable_integer", []string{oaschema.Integer, oaschema.Null}, float64(5), true},
+		{"json_integer_as_string", []string{oaschema.String}, float64(5), false},
+		{"go_int_as_number", []string{oaschema.Number}, 5, true},
+		{"go_int_as_string", []string{oaschema.String}, 5, false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.Name, func(t *testing.T) {
+			errs := ValidateValue(&base.Schema{Type: tc.Types}, tc.Value)
+			require.Equal(t, tc.Valid, len(errs) == 0, "%v", errs)
+		})
+	}
+}
+
+func TestValidateValue_IntegerRulesOnJSON(t *testing.T) {
+	maximum := float64(10)
+	schema := &base.Schema{Type: []string{oaschema.Integer}, Maximum: &maximum}
+
+	var value any
+	require.NoError(t, json.Unmarshal([]byte("11"), &value))
+	require.Len(t, ValidateValue(schema, value), 1)
+}
+
+func TestValidateValue_ExclusiveMinimumWithoutMaximum(t *testing.T) {
+	schema := &base.Schema{
+		Type:             []string{oaschema.Number},
+		ExclusiveMinimum: &base.DynamicValue[bool, float64]{N: 1, B: 3},
+	}
+
+	errs := ValidateValue(schema, float64(3))
+	require.Len(t, errs, 1)
+	require.Contains(t, errs[0].Detail, "greater than 3")
+	require.Empty(t, ValidateValue(schema, float64(4)))
+}
+
+func TestValidateContains_MaxContainsWithoutMinContains(t *testing.T) {
+	maxContains := int64(1)
+	schema := &base.Schema{
+		Contains:    base.CreateSchemaProxy(&base.Schema{Type: []string{oaschema.String}}),
+		MaxContains: &maxContains,
+	}
+
+	err := ValidateContains(schema, []any{"a", "b"})
+	require.NotNil(t, err)
+	require.Contains(t, err.Detail, "maximum 1")
+}
+
+func TestValidateValue_AllowedNilPointers(t *testing.T) {
+	nullable := true
+	schema := &base.Schema{Nullable: &nullable}
+
+	for _, value := range []any{(*bool)(nil), (*string)(nil), (*int)(nil), (*float64)(nil)} {
+		require.Empty(t, ValidateValue(schema, value))
+		// An empty schema accepts any value, including null.
+		require.Empty(t, ValidateValue(&base.Schema{}, value))
+	}
 }

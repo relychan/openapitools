@@ -2,13 +2,14 @@
 
 set -euo pipefail
 
-cat <<< '
-go 1.27
+cleanup() {
+	rm -f go.work go.work.sum
+}
 
-use (
-	./
-	./jsonschema/generator
-)' > go.work
+trap cleanup EXIT
+cleanup
+
+# go work init uses the highest go version that the modules require.
+go work init . ./jsonschema/generator
 
 go run ./jsonschema/generator
-rm -f go.work go.work.sum

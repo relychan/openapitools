@@ -91,8 +91,9 @@ func validateRequest(
 		errs = append(errs, bodyErrs...)
 	}
 
-	if len(cookies) > 0 {
-		// Skip cookies if the request is not streaming.
+	// Execute and Stream do not parse cookies, so they are nil. Requests of ServeHTTP without
+	// any cookie have an empty slice and are still validated to enforce required cookies.
+	if cookies != nil {
 		cookieParams, cookieErrs := parameter.DecodeCookieParameters(
 			route.Method.Operation.Parameters,
 			cookies,

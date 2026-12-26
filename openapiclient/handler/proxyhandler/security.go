@@ -45,6 +45,24 @@ func NewOpenAPIv3Authenticator(
 	document *highv3.Document,
 	getEnv goenvconf.GetEnvFunc,
 ) (*OpenAPIAuthenticator, error) {
+	return NewOpenAPIv3AuthenticatorWithOptions(
+		document,
+		&authscheme.HTTPClientAuthenticatorOptions{
+			GetEnv: getEnv,
+		},
+	)
+}
+
+// NewOpenAPIv3AuthenticatorWithOptions creates an authenticator from an OpenAPI v3 document with options.
+// OAuth2 token requests are sent with the HTTP client of the options, or the default client if it is nil.
+func NewOpenAPIv3AuthenticatorWithOptions(
+	document *highv3.Document,
+	options *authscheme.HTTPClientAuthenticatorOptions,
+) (*OpenAPIAuthenticator, error) {
+	if options == nil {
+		options = authscheme.NewHTTPClientAuthenticatorOptions()
+	}
+
 	result := &OpenAPIAuthenticator{
 		securitySchemes:   make(map[string]authscheme.HTTPClientAuthenticator),
 		security:          document.Security,
@@ -63,7 +81,7 @@ func NewOpenAPIv3Authenticator(
 		key := iter.Key
 		security := iter.Value
 
-		authScheme, err := result.createAuthenticatorFromSecurityScheme(key, security, getEnv)
+		authScheme, err := result.createAuthenticatorFromSecurityScheme(key, security, options)
 		if err != nil {
 			return nil, httperror.HTTPError{
 				Type:     "about:blank",
@@ -138,7 +156,7 @@ func (oaa *OpenAPIAuthenticator) GetAuthenticator(
 			continue
 		}
 
-		authenticators := make([]authscheme.HTTPClientAuthenticator, 0, sec.Requirements.Len())
+		authenticators := make(multiAuthenticator, 0, sec.Requirements.Len())
 
 		for name := range sec.Requirements.KeysFromOldest() {
 			au, ok := oaa.securitySchemes[name]
@@ -151,13 +169,8 @@ func (oaa *OpenAPIAuthenticator) GetAuthenticator(
 			authenticators = append(authenticators, au)
 		}
 
-		switch len(authenticators) {
-		case 0:
-			continue
-		case 1:
-			return authenticators[0]
-		default:
-			return compositeAuthenticator(authenticators)
+		if len(authenticators) > 0 {
+			return authenticators.unwrap()
 		}
 	}
 
@@ -170,30 +183,6 @@ func (*OpenAPIAuthenticator) IsSecurityDisabled(
 	operationSecurity []*base.SecurityRequirement,
 ) bool {
 	return operationSecurity != nil && len(operationSecurity) == 0
-}
-
-// compositeAuthenticator applies multiple authenticators for AND security requirements.
-// The inner authenticators are owned by [OpenAPIAuthenticator] so Close is a no-op.
-type compositeAuthenticator []authscheme.HTTPClientAuthenticator
-
-// Authenticate the credential into the incoming request.
-func (ca compositeAuthenticator) Authenticate(
-	req *http.Request,
-	options ...authscheme.AuthenticateOption,
-) error {
-	for _, au := range ca {
-		err := au.Authenticate(req, options...)
-		if err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-// Close terminates internal processes before destroyed.
-func (compositeAuthenticator) Close() error {
-	return nil
 }
 
 // NoopAuthenticator is an authenticator that does nothing.
@@ -213,15 +202,11 @@ func (NoopAuthenticator) Close() error {
 func (oaa *OpenAPIAuthenticator) createAuthenticatorFromSecurityScheme(
 	key string,
 	security *highv3.SecurityScheme,
-	getEnv goenvconf.GetEnvFunc,
+	authOptions *authscheme.HTTPClientAuthenticatorOptions,
 ) (authscheme.HTTPClientAuthenticator, error) {
 	securityType, err := oaschema.ParseSecuritySchemeType(security.Type)
 	if err != nil {
 		return nil, err
-	}
-
-	authOptions := &authscheme.HTTPClientAuthenticatorOptions{
-		GetEnv: getEnv,
 	}
 
 	switch securityType {
@@ -376,8 +361,13 @@ func (oaa *OpenAPIAuthenticator) createOAuthAuthenticator( //nolint:cyclop
 		tokenLocation.In = locationIn
 	}
 
-	if security.Scheme != "" {
+	switch {
+	case security.Scheme != "":
 		tokenLocation.Scheme = security.Scheme
+	case tokenLocation.In != authscheme.InHeader:
+		// The bearer prefix is an Authorization scheme. It does not belong in query or cookie values.
+		tokenLocation.Scheme = ""
+	default:
 	}
 
 	tokenURL := goenvconf.EnvString{}

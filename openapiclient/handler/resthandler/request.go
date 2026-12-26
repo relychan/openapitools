@@ -16,6 +16,7 @@ package resthandler
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net/url"
@@ -33,28 +34,19 @@ import (
 )
 
 func (re *RESTfulHandler) prepareRequest(
+	ctx context.Context,
 	request *proxyhandler.Request,
 	options *proxyhandler.ProxyHandleOptions,
 ) (*gohttpc.RequestWithClient, error) {
 	if re.customRequest == nil || re.customRequest.IsZero() {
+		err := validateRequestPath(request.Path())
+		if err != nil {
+			return nil, err
+		}
+
 		req := options.NewRequest(request.Method(), request.URL())
 
-		body := request.Body()
-		if body == nil {
-			return req, nil
-		}
-
-		// Proxies the raw request to the remote service if the body is a reader.
-		reader, ok := body.(io.Reader)
-		if ok && reader != nil {
-			req.SetBody(reader)
-
-			return req, nil
-		}
-
-		// The body was decoded (e.g. by ServeHTTP or Execute). Encode it back
-		// with the operation's request content type.
-		err := re.setEncodedRequestBody(req, request, body)
+		err = re.setOriginalBody(req, request)
 		if err != nil {
 			return nil, err
 		}
@@ -62,10 +54,11 @@ func (re *RESTfulHandler) prepareRequest(
 		return req, nil
 	}
 
-	return re.transformRequest(request, options)
+	return re.transformRequest(ctx, request, options)
 }
 
-func (re *RESTfulHandler) transformRequest( //nolint:cyclop,funlen
+func (re *RESTfulHandler) transformRequest( //nolint:gocognit,cyclop,funlen
+	ctx context.Context,
 	request *proxyhandler.Request,
 	options *proxyhandler.ProxyHandleOptions,
 ) (*gohttpc.RequestWithClient, error) {
@@ -96,13 +89,19 @@ func (re *RESTfulHandler) transformRequest( //nolint:cyclop,funlen
 			return nil, err
 		}
 	} else {
+		err := validateRequestPath(requestPath)
+		if err != nil {
+			return nil, err
+		}
+
 		resolvedRequestURL = &url.URL{
 			Path: requestPath,
 		}
 	}
 
 	req := options.NewRequest(method, resolvedRequestURL.Path)
-	queryValues := resolvedRequestURL.Query()
+	// Query values are encoded without escaping, so they must be escaped here.
+	queryValues := escapeQueryValues(resolvedRequestURL.Query())
 
 	for _, param := range re.customRequest.Parameters {
 		switch param.In {
@@ -163,8 +162,10 @@ func (re *RESTfulHandler) transformRequest( //nolint:cyclop,funlen
 	}
 
 	if len(queryValues) > 0 {
-		resolvedRequestURL.RawQuery = parameter.EncodeQueryValuesUnescape(queryValues)
-		req.SetURL(resolvedRequestURL.String())
+		// The HTTP client escapes the path. Do not use url.URL.String() to avoid escaping it twice.
+		req.SetURL(
+			resolvedRequestURL.Path + "?" + parameter.EncodeQueryValuesUnescape(queryValues),
+		)
 	}
 
 	newBody := request.Body()
@@ -172,7 +173,7 @@ func (re *RESTfulHandler) transformRequest( //nolint:cyclop,funlen
 	var err error
 
 	if re.customRequest.Body != nil {
-		newBody, err = re.customRequest.Body.Transform(rawRequestData)
+		newBody, err = re.customRequest.Body.Transform(ctx, rawRequestData)
 		if err != nil {
 			respErr := httperror.NewBadRequestError(httperror.ValidationError{
 				Code:   oasvalidator.ErrCodeRequestTransformError,
@@ -184,7 +185,12 @@ func (re *RESTfulHandler) transformRequest( //nolint:cyclop,funlen
 		}
 	}
 
-	err = re.setEncodedRequestBody(req, request, newBody)
+	if re.customRequest.Body == nil {
+		err = re.setOriginalBody(req, request)
+	} else {
+		err = re.setEncodedBody(req, request, re.getDestinedContentType(request), newBody)
+	}
+
 	if err != nil {
 		return nil, err
 	}
@@ -192,28 +198,55 @@ func (re *RESTfulHandler) transformRequest( //nolint:cyclop,funlen
 	return req, nil
 }
 
-// setEncodedRequestBody sets the content type header and the encoded body to the request.
-func (re *RESTfulHandler) setEncodedRequestBody(
+// setOriginalBody forwards the request body to the remote service without transformation.
+func (re *RESTfulHandler) setOriginalBody(
 	req *gohttpc.RequestWithClient,
 	request *proxyhandler.Request,
+) error {
+	body := request.Body()
+	if body == nil {
+		return nil
+	}
+
+	contentType := re.getDestinedContentType(request)
+
+	switch body.(type) {
+	case io.Reader, []byte:
+		// The raw body is not encoded, so the content type of the client describes it best.
+		originalContentType := httpheader.GetHeaderValue(request.Header(), httpheader.ContentType)
+		if originalContentType != "" {
+			contentType = originalContentType
+		}
+	default:
+	}
+
+	return re.setEncodedBody(req, request, contentType, body)
+}
+
+// setEncodedBody encodes the body by content type and sets it to the request.
+// Readers and bytes are sent as they are.
+func (re *RESTfulHandler) setEncodedBody(
+	req *gohttpc.RequestWithClient,
+	request *proxyhandler.Request,
+	contentType string,
 	body any,
 ) error {
-	contentType := re.getDestinedContentType(request)
-	req.Header()[httpheader.ContentType] = []string{contentType}
-
 	switch typedBody := body.(type) {
 	case io.Reader:
+		req.Header()[httpheader.ContentType] = []string{contentType}
 		req.SetBody(typedBody)
 
 		return nil
 	case []byte:
+		req.Header()[httpheader.ContentType] = []string{contentType}
 		req.SetBody(bytes.NewReader(typedBody))
 
 		return nil
 	default:
 	}
 
-	newBodyBytes, finalContentType, err := contentencoder.Encode(
+	// The multipart encoder returns the content type with the boundary.
+	bodyReader, finalContentType, err := contentencoder.NewReader(
 		contentType,
 		body,
 		re.request,
@@ -235,7 +268,7 @@ func (re *RESTfulHandler) setEncodedRequestBody(
 	}
 
 	req.Header()[httpheader.ContentType] = []string{finalContentType}
-	req.SetBody(bytes.NewReader(newBodyBytes))
+	req.SetBody(bodyReader)
 
 	return nil
 }
@@ -259,65 +292,113 @@ func (re *RESTfulHandler) evaluateRequestPath(
 	request *proxyhandler.Request,
 	rawRequestData map[string]any,
 ) (string, error) {
-	return oasvalidator.ReplaceURLTemplate(
-		requestPath,
-		func(key string) (string, error) {
-			for _, param := range re.customRequest.Parameters {
-				if param.Name != key {
-					continue
-				}
+	pathTemplate, queryTemplate, hasQuery := strings.Cut(requestPath, "?")
 
-				value, err := param.Evaluate(rawRequestData)
-				if err != nil {
-					respErr := httperror.NewBadRequestError(httperror.ValidationError{
-						Detail:    err.Error(),
-						Pointer:   "/" + param.Name,
-						Parameter: key,
-						Code:      oasvalidator.ErrCodeInvalidRequestURL,
-					})
-					respErr.Detail = "failed to evaluate variable"
+	result, err := oasvalidator.ReplaceURLTemplate(pathTemplate, func(key string) (string, error) {
+		value, err := re.evaluateRequestPathParam(key, request, rawRequestData)
+		if err != nil {
+			return "", err
+		}
 
-					return "", respErr
-				}
-
-				return toPathParamValue(key, value)
-			}
-
-			// fallback to get the parameter from the original request path.
-			value, ok := request.URLParams()[key]
-			if ok {
-				return toPathParamValue(key, value)
-			}
-
-			respErr := httperror.NewBadRequestError(httperror.ValidationError{
-				Detail:    "the parameter can not be resolved",
-				Parameter: key,
-				Code:      oasvalidator.ErrCodeInvalidURLParam,
-			})
-			respErr.Detail = "failed to evaluate request path"
-
-			return "", respErr
-		})
-}
-
-// toPathParamValue converts a decoded path parameter value to string.
-// The value is not escaped because the upstream URL builder (goutils.AppendURL) stores the path
-// in url.URL.Path, which is escaped once when the request is sent. Values containing '?' or '#'
-// are rejected because AppendURL splits the query and fragment from the raw string,
-// which would allow injecting query parameters or truncating the upstream URL.
-func toPathParamValue(key string, value any) (string, error) {
-	result := goutils.ToString(value)
-
-	if strings.ContainsAny(result, "?#") {
-		respErr := httperror.NewBadRequestError(httperror.ValidationError{
-			Detail:    "the path parameter must not contain '?' or '#' characters",
-			Parameter: key,
-			Code:      oasvalidator.ErrCodeInvalidURLParam,
-		})
-		respErr.Detail = "failed to evaluate request path"
-
-		return "", respErr
+		return value, validatePathParam(key, value)
+	})
+	if err != nil || !hasQuery {
+		return result, err
 	}
 
-	return result, nil
+	query, err := oasvalidator.ReplaceURLTemplate(queryTemplate, func(key string) (string, error) {
+		value, err := re.evaluateRequestPathParam(key, request, rawRequestData)
+
+		return url.QueryEscape(value), err
+	})
+	if err != nil {
+		return "", err
+	}
+
+	return result + "?" + query, nil
+}
+
+// evaluateRequestPathParam resolves the raw value of a variable in the custom request path.
+func (re *RESTfulHandler) evaluateRequestPathParam(
+	key string,
+	request *proxyhandler.Request,
+	rawRequestData map[string]any,
+) (string, error) {
+	for _, param := range re.customRequest.Parameters {
+		if param.Name != key {
+			continue
+		}
+
+		value, err := param.Evaluate(rawRequestData)
+		if err != nil {
+			respErr := httperror.NewBadRequestError(httperror.ValidationError{
+				Detail:    err.Error(),
+				Pointer:   "/" + param.Name,
+				Parameter: key,
+				Code:      oasvalidator.ErrCodeInvalidRequestURL,
+			})
+			respErr.Detail = "failed to evaluate variable"
+
+			return "", respErr
+		}
+
+		return goutils.ToString(value), nil
+	}
+
+	// fallback to get the parameter from the original request path.
+	value, ok := request.URLParams()[key]
+	if ok {
+		return goutils.ToString(value), nil
+	}
+
+	respErr := httperror.NewBadRequestError(httperror.ValidationError{
+		Detail:    "the parameter can not be resolved",
+		Parameter: key,
+		Code:      oasvalidator.ErrCodeInvalidURLParam,
+	})
+	respErr.Detail = "failed to evaluate request path"
+
+	return "", respErr
+}
+
+// validateRequestPath rejects decoded paths that change the structure of the remote URL.
+// The HTTP client accepts an unescaped path and splits it at these characters.
+func validateRequestPath(path string) error {
+	if !strings.ContainsAny(path, "?#") {
+		return nil
+	}
+
+	return newInvalidRequestPathError("", "the request path must not contain '?' or '#'")
+}
+
+// validatePathParam rejects characters that OpenAPI does not allow in path parameter values.
+func validatePathParam(name string, value string) error {
+	if !strings.ContainsAny(value, "/?#") {
+		return nil
+	}
+
+	return newInvalidRequestPathError(name, "the path parameter must not contain '/', '?' or '#'")
+}
+
+func newInvalidRequestPathError(name string, detail string) error {
+	respErr := httperror.NewBadRequestError(httperror.ValidationError{
+		Detail:    detail,
+		Parameter: name,
+		Code:      oasvalidator.ErrCodeInvalidURLParam,
+	})
+	respErr.Detail = "invalid request path"
+
+	return respErr
+}
+
+func escapeQueryValues(values url.Values) url.Values {
+	result := make(url.Values, len(values))
+
+	for key, items := range values {
+		for _, item := range items {
+			result.Add(url.QueryEscape(key), url.QueryEscape(item))
+		}
+	}
+
+	return result
 }

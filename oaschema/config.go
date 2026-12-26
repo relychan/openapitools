@@ -36,6 +36,9 @@ type OpenAPIResourceSettings struct {
 	HealthCheck *HealthCheckConfig `json:"healthCheck,omitempty" yaml:"healthCheck,omitempty"`
 	// Enable or disable the strict validation mode.
 	Strict bool `json:"strict,omitempty" yaml:"strict,omitempty"`
+	// Maximum size in bytes of request bodies that the HTTP handler accepts. Larger requests are rejected with the 413 status.
+	// The size is unlimited if the value is zero or unset.
+	MaxRequestBodySize int64 `json:"maxRequestBodySize,omitempty" yaml:"maxRequestBodySize,omitempty" jsonschema:"minimum=0"`
 }
 
 // OpenAPIForwardHeadersConfig contains configurations for headers forwarding,.

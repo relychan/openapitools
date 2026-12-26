@@ -671,7 +671,7 @@ func (chanTransformer) IsZero() bool { return false }
 
 func (chanTransformer) Type() transformtypes.TransformTemplateType { return "chan" }
 
-func (chanTransformer) Transform(any) (any, error) {
+func (chanTransformer) Transform(context.Context, any) (any, error) {
 	return map[string]any{"c": make(chan int)}, nil
 }
 

@@ -71,7 +71,7 @@ func (re *RESTfulHandler) transformResponse(
 		)
 	}
 
-	transformedBody, err := re.customResponse.Body.Transform(originalBody)
+	transformedBody, err := re.customResponse.Body.Transform(ctx, originalBody)
 
 	return transformedBody, re.postTransformedResponse(
 		ctx,
@@ -106,7 +106,8 @@ func (*RESTfulHandler) postTransformedResponse(
 		slog.String("original_content_type", originalContentType),
 	)
 
-	if originalBody != nil {
+	// Bodies may be large and contain sensitive data.
+	if isDebug && originalBody != nil {
 		logAttrs = append(
 			logAttrs,
 			slog.Any("original_body", originalBody),
@@ -118,7 +119,7 @@ func (*RESTfulHandler) postTransformedResponse(
 		}
 	}
 
-	if transformedBody != nil {
+	if isDebug && transformedBody != nil {
 		logAttrs = append(logAttrs, slog.Any("body", transformedBody))
 
 		encodedBody, err := json.Marshal(transformedBody)
@@ -398,15 +399,15 @@ func streamValidatedJSONResponse(
 	response *http.Response,
 	writer http.ResponseWriter,
 ) error {
-	rawBytes, err := io.ReadAll(response.Body)
-
-	goutils.CloseResponse(response)
-
-	if err != nil {
-		return err
-	}
-
 	if mediaType == nil || mediaType.Schema == nil {
+		rawBytes, err := io.ReadAll(response.Body)
+
+		goutils.CloseResponse(response)
+
+		if err != nil {
+			return err
+		}
+
 		if !json.Valid(rawBytes) {
 			return goutils.ErrMalformedJSON
 		}
@@ -414,7 +415,10 @@ func streamValidatedJSONResponse(
 		return writeResponseBytes(writer, response.StatusCode, httpheader.ContentTypeJSON, rawBytes)
 	}
 
-	decodedBody, err := contentdecoder.UnmarshalJSON(rawBytes)
+	decodedBody, err := contentdecoder.DecodeExactJSON(response.Body)
+
+	goutils.CloseResponse(response)
+
 	if err != nil {
 		return err
 	}
@@ -424,7 +428,12 @@ func streamValidatedJSONResponse(
 		return validatedErr
 	}
 
-	return writeResponseBytes(writer, response.StatusCode, httpheader.ContentTypeJSON, rawBytes)
+	return writeEncodedResponse(
+		writer,
+		response.StatusCode,
+		httpheader.ContentTypeJSON,
+		decodedBody,
+	)
 }
 
 func decodeAndStreamJSON(
@@ -453,13 +462,14 @@ func decodeAndStreamJSON(
 
 // writeEncodedResponse encodes the body before writing the response header,
 // so encoding errors can still be returned as a proper error response.
+// Only the first part of a large JSON body is checked because the rest is streamed.
 func writeEncodedResponse(
 	writer http.ResponseWriter,
 	statusCode int,
 	contentType string,
 	body any,
 ) error {
-	rawBytes, encodedContentType, err := contentencoder.Encode(contentType, body, nil, nil)
+	reader, encodedContentType, err := contentencoder.NewReader(contentType, body, nil, nil)
 	if err != nil {
 		errDetail, ok := errors.AsType[*httperror.ValidationError](err)
 		if !ok {
@@ -475,7 +485,10 @@ func writeEncodedResponse(
 		return respErr
 	}
 
-	return writeResponseBytes(writer, statusCode, encodedContentType, rawBytes)
+	writer.Header()[httpheader.ContentType] = []string{encodedContentType}
+	writer.WriteHeader(statusCode)
+
+	return contentencoder.CopyAndClose(writer, reader)
 }
 
 // writeResponseBytes writes the response header and body.
@@ -523,6 +536,8 @@ type bufferedReadCloser struct {
 	io.Closer
 }
 
+const contentTypeOctetStream = "application/octet-stream"
+
 // Stream response directly without validation.
 func streamResponseDirectly(
 	contentType string,
@@ -531,6 +546,10 @@ func streamResponseDirectly(
 ) error {
 	if contentType != "" {
 		writer.Header()[httpheader.ContentType] = []string{contentType}
+	} else if writer.Header().Get(httpheader.ContentType) == "" {
+		// Without a content type, net/http guesses it from the body and may serve the body as HTML,
+		// which allows cross-site scripting if the body has unescaped user inputs.
+		writer.Header()[httpheader.ContentType] = []string{contentTypeOctetStream}
 	}
 
 	writer.WriteHeader(response.StatusCode)

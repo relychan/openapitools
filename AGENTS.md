@@ -17,6 +17,7 @@ make test          # go test -v -race -timeout 3m -coverpkg=./... -coverprofile=
 make lint          # golangci-lint run
 make lint-fix      # golangci-lint run --fix
 make format        # gofmt -w -s .
+make vulncheck     # govulncheck for both modules
 make build-jsonschema  # regenerate jsonschema/openapitools.schema.json (uses Go workspaces)
 ```
 
@@ -95,7 +96,11 @@ jsonschema/generator/            # Separate Go module — generates openapitools
 
 ### Route matching
 
-`openapiclient/internal/tree.go` implements a trie with four node types: static, regexp, parameter (`:name`), and catch-all (`*`). `metadata.go` populates the tree from OpenAPI path/method definitions at client init time.
+`openapiclient/internal/tree.go` implements a trie with five node types, matched in this order: static, mixed (`{id}.json`, `v{id}`, `{a}-{b}`; see `internal/mixed.go`), regexp (`{id:[0-9]+}`), parameter (`{id}`), and catch-all (`*`). Among mixed segments, the one with the most static text wins; ambiguous values are split greedily. `metadata.go` populates the tree from OpenAPI path/method definitions at client init time.
+
+If the path matches but the method doesn't, the client returns a `405` that lists the methods of every matching route, also in the `Allow` header of `ServeHTTP()` and `Stream()`. `HEAD` and `OPTIONS` aren't added automatically.
+
+Document paths may contain a query string or fragment (`/pets?type=dog`, `/#Action=List`). Operations with the same method and path are told apart by the documented query (`internal/query.go`): `?type=dog` needs that value, `?uploads` and `?uploadId={id}` need the parameter with any value. The operation with the most matching conditions wins. If none matches, the default is the path without a suffix, then a fragment-only path, then the first query path in the document. Fragments are never sent by clients, so operations that differ only by fragment are skipped with a warning. Values sent by clients are different: `resthandler` still rejects a decoded `?` or `#` in the request path, because `gohttpc` would split the upstream URL there.
 
 ### Operation validation & content types
 
@@ -106,6 +111,20 @@ Request and response content types are validated differently:
 - **Responses** use `ValidateResponseContentType()` — any well-formed media type, including binary (`image/png`, `application/pdf`) and ranges (`image/*`, `*/*`), since undecodable bodies pass through as `[]byte`.
 
 At runtime, `resthandler.findResponseMediaType()` matches the upstream `Content-Type` against response keys: exact → same base type → `type/*` range → `*/*`.
+
+### Value validation limits
+
+`not` (`oasvalidator/not.go`) is enforced only if every keyword in its schema is validated by this package. `if`, `contains`, `propertyNames`, `prefixItems`, `dependentSchemas` and `unevaluated*` are ignored by `ValidateValue()`, so negating them would reject valid values. When adding support for one of them, remove it from `hasUnvalidatedRules()`.
+
+Cookie parameters are validated by `ServeHTTP` only. `Execute()` and `Stream()` don't parse cookies.
+
+### Request body size limit
+
+`settings.maxRequestBodySize` (bytes, unlimited if zero or unset) limits bodies received by `ServeHTTP`; larger requests get a `413`. `Execute()` and `Stream()` are not limited because the caller provides the body. Bodies of unknown length are read up to the limit before the upstream request starts: `gohttpc` records a failed request body as an upstream failure, so aborting a stream could open the circuit breaker of a healthy server.
+
+### Response content type
+
+`ServeHTTP()` and `Stream()` always send `X-Content-Type-Options: nosniff`. If the upstream response has a body but no `Content-Type`, REST responses are sent as `application/octet-stream`. Never leave the header unset: `net/http` would guess it and may serve the body as HTML (XSS).
 
 ### Handler dispatch
 
@@ -129,10 +148,12 @@ Each OpenAPI operation gets exactly one handler, selected by the `x-rely-proxy-a
 | `x-rely-server-weight`          | server object    | Weighted round-robin weight                           |
 | `x-rely-server-headers`         | server object    | Per-server injected headers                           |
 | `x-rely-proxy-action`           | operation object | Handler config (REST params, GraphQL query/variables) |
-| `x-rely-server-tls`             | server object    | TLS configuration                                     |
+| `x-rely-server-tls`             | server object    | TLS configuration, replaces `settings.http.tls`       |
 | `x-rely-security-credentials`   | operation object | Per-operation credential overrides                    |
 | `x-rely-oauth2-token-url-env`   | security scheme  | Env var for OAuth2 token URL                          |
 | `x-rely-oauth2-refresh-url-env` | security scheme  | Env var for OAuth2 refresh URL                        |
+
+`x-rely-server-tls` has the same fields as `settings.http.tls` and replaces it entirely for that server (nothing is merged). The other transport settings (proxy, dialer, timeouts) are copied from the shared HTTP client. Loading fails with `ErrServerTLSUnsupported` if `WithHTTPClient()` has a transport that isn't `*http.Transport`. OAuth2 token requests use the shared client, not the TLS config of a server.
 
 ### GraphQL handler configuration
 

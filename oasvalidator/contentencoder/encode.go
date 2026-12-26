@@ -15,6 +15,7 @@
 package contentencoder
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -78,6 +79,41 @@ func Encode(
 	return result, contentType, nil
 }
 
+// NewReader encodes the data by content type like [Encode] and returns a reader of the encoded body.
+// Large JSON bodies are encoded while reading, so the encoded document is not kept in memory.
+// The reader may be an [io.Closer]. Use [CopyAndClose] to write it, or close it if it is not fully read.
+func NewReader(
+	contentType string,
+	body any,
+	media *oaschema.MediaType,
+	headers http.Header,
+) (io.Reader, string, error) {
+	if httpheader.IsContentTypeJSON(contentType) {
+		reader, err := NewJSONReader(body)
+
+		return reader, contentType, err
+	}
+
+	encodedBody, encodedContentType, err := Encode(contentType, body, media, headers)
+	if err != nil {
+		return nil, "", err
+	}
+
+	return bytes.NewReader(encodedBody), encodedContentType, nil
+}
+
+// CopyAndClose writes the encoded body to the writer and releases the reader.
+func CopyAndClose(writer io.Writer, reader io.Reader) error {
+	_, err := io.Copy(writer, reader)
+
+	closer, ok := reader.(io.Closer)
+	if ok {
+		return errors.Join(err, closer.Close())
+	}
+
+	return err
+}
+
 // Write encodes the data by content type and writes it to the stream.
 // The multipart/form-data content type is not supported because the boundary is generated
 // while encoding. Use [Encode] instead.
@@ -86,7 +122,7 @@ func Write(writer io.Writer, contentType string, body any, media *oaschema.Media
 	case httpheader.IsContentType(contentType, httpheader.ContentTypeMultipartFormData):
 		return 0, ErrMultipartWriteUnsupported
 	case httpheader.IsContentTypeJSON(contentType):
-		return -1, json.NewEncoder(writer).Encode(body)
+		return -1, WriteJSON(writer, body)
 	case httpheader.IsContentTypeXML(contentType):
 		return WriteXML(writer, body)
 	case httpheader.IsContentTypeText(contentType):

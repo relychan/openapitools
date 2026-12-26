@@ -17,6 +17,7 @@ package internal
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/relychan/goutils/httperror"
 )
@@ -39,6 +40,9 @@ type Route struct {
 	Pattern     string
 	Method      *MethodHandler
 	ParamValues map[string]any
+
+	// collects methods of visited nodes if it is not nil, see [Node.AllowedMethods].
+	allowedMethods map[string]struct{}
 }
 
 // IsRequestBodyRequired checks if the request body of this route is required.
@@ -47,6 +51,19 @@ func (r Route) IsRequestBodyRequired() bool {
 		r.Method.Operation != nil &&
 		r.Method.Operation.RequestBody != nil &&
 		r.Method.Operation.RequestBody.Required
+}
+
+func newMethodNotAllowedError(method string, allowedMethods []string) *httperror.HTTPError {
+	err := httperror.NewHTTPError(
+		http.StatusMethodNotAllowed,
+		"The method "+method+" is not allowed. Allowed methods: "+strings.Join(
+			allowedMethods,
+			", ",
+		),
+	)
+	err.Code = "405-01"
+
+	return err
 }
 
 func newInvalidOperationMetadataError(method string, pattern string, err error) error {

@@ -41,5 +41,5 @@ type MediaType struct {
 	Schema       *base.Schema
 	ItemSchema   *base.Schema
 	Encoding     *orderedmap.Map[string, *highv3.Encoding]
-	ItemEncoding *orderedmap.Map[string, *highv3.Encoding]
+	ItemEncoding *highv3.Encoding
 }
