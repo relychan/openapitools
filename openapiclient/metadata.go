@@ -31,7 +31,8 @@ func BuildMetadataTree(
 ) (*internal.Node, error) {
 	rootNode := new(internal.Node)
 
-	if document.Paths.PathItems == nil {
+	// Paths are optional since OpenAPI 3.1.
+	if document.Paths == nil || document.Paths.PathItems == nil {
 		return rootNode, nil
 	}
 

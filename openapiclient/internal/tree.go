@@ -16,8 +16,10 @@
 package internal
 
 import (
+	"cmp"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -36,6 +38,7 @@ type nodeType uint8
 
 const (
 	ntStatic   nodeType = iota // /home
+	ntMixed                    // /{id}.json
 	ntRegexp                   // /{id:[0-9]+}
 	ntParam                    // /{user}
 	ntCatchAll                 // /api/v1/*
@@ -58,6 +61,9 @@ type Node struct {
 	// regexp matcher for regexp nodes
 	rex *regexp.Regexp
 
+	// matcher for segments that mix parameters and static text
+	mixed *mixedSegment
+
 	// key represents the static key
 	key string
 
@@ -68,7 +74,7 @@ type Node struct {
 	// in groups of the node type.
 	children [ntCatchAll + 1]nodes
 
-	// node type: static, regexp, param, catchAll
+	// node type: static, mixed, regexp, param, catchAll
 	typ nodeType
 }
 
@@ -139,7 +145,7 @@ func (n Node) String() string {
 	switch n.typ {
 	case ntCatchAll:
 		return "*"
-	case ntStatic:
+	case ntStatic, ntMixed:
 		return n.key
 	case ntParam:
 		return "{" + n.key + "}"
@@ -229,6 +235,20 @@ func (n *Node) insertChildNode(
 		n.children[ntCatchAll] = append(n.children[ntCatchAll], child)
 
 		return child, child.mergeHandlers(handlers, search)
+	}
+
+	segment, remain := cutPatternSegment(search)
+
+	mixed, err := parseMixedSegment(segment)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", segment, err)
+	}
+
+	if mixed != nil {
+		child := n.getOrCreateMixedNode(segment, mixed)
+		paramKeys = append(paramKeys, mixed.paramNames()...)
+
+		return child.insertChildNode(document, remain, operations, paramKeys, options)
 	}
 
 	// We're going to be searching for a wild node next,
@@ -342,7 +362,7 @@ func (n *Node) insertChildParamNode(
 	paramKeys []string,
 	options *proxyhandler.InsertRouteOptions,
 ) (*Node, error) {
-	rawSegment, remain := cutParamSegment(search)
+	rawSegment, remain := cutPatternSegment(search)
 
 	segment, err := patNextSegment(rawSegment)
 	if err != nil {
@@ -437,6 +457,20 @@ func (r *Route) findRouteRecursive( //nolint:gocognit
 					}
 				}
 			}
+		case ntMixed:
+			for _, nd := range nds {
+				values := nd.mixed.match(left)
+				if values == nil {
+					continue
+				}
+
+				method, pattern := r.findRouteRecursive(remain, method, query, nd, params)
+				if method != nil {
+					maps.Copy(params, values)
+
+					return method, pattern
+				}
+			}
 		case ntParam, ntRegexp:
 			// short-circuit and return no matching route for empty param values
 			if search == "" {
@@ -491,6 +525,10 @@ type nodes []*Node
 // Sort the list of nodes by label.
 func (ns nodes) Sort() {
 	slices.SortFunc(ns, func(a, b *Node) int {
+		if a.mixed != nil && b.mixed != nil {
+			return cmp.Or(a.mixed.compareSpecificity(b.mixed), strings.Compare(a.key, b.key))
+		}
+
 		if a.typ == b.typ {
 			return strings.Compare(a.key, b.key)
 		}

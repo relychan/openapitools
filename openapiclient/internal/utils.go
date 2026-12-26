@@ -84,14 +84,16 @@ L:
 	return search[0:endPathIndex], search[endPathIndex+1:]
 }
 
-// cutParamSegment cuts the first parameter segment of the pattern.
-// The query string or fragment after the closing bracket is kept in the remaining pattern.
-func cutParamSegment(search string) (string, string) { //nolint:revive
+// cutPatternSegment cuts the first segment of the pattern.
+// The query string or fragment of the segment is kept in the remaining pattern.
+func cutPatternSegment(search string) (string, string) { //nolint:revive
 	segment, remain, _ := strings.Cut(search, "/")
 
-	_, endIndex := scanSegmentDelimiters(segment)
-	if endIndex > 0 && startsWithURLSuffix(segment[endIndex+1:]) {
-		return search[:endIndex+1], search[endIndex+1:]
+	suffix := findURLSuffix(segment)
+	if suffix != "" {
+		endIndex := len(segment) - len(suffix)
+
+		return search[:endIndex], search[endIndex:]
 	}
 
 	return segment, remain
