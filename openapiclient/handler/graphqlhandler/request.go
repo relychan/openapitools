@@ -15,7 +15,6 @@
 package graphqlhandler
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -26,6 +25,7 @@ import (
 	"github.com/relychan/goutils/httperror"
 	"github.com/relychan/goutils/httpheader"
 	"github.com/relychan/openapitools/oasvalidator"
+	"github.com/relychan/openapitools/oasvalidator/contentencoder"
 	"github.com/relychan/openapitools/openapiclient/handler/proxyhandler"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -312,12 +312,10 @@ func (ge *GraphQLHandler) prepareRequestPOST(
 	req *gohttpc.RequestWithClient,
 	graphqlPayload *GraphQLRequestBody,
 ) (*gohttpc.RequestWithClient, error) {
-	reader := new(bytes.Buffer)
-
 	graphqlPayload.Query = ge.query
 	graphqlPayload.OperationName = ge.operationName
 
-	err := json.NewEncoder(reader).Encode(graphqlPayload)
+	reader, err := contentencoder.NewJSONReader(graphqlPayload)
 	if err != nil {
 		respErr := httperror.NewBadRequestError(httperror.ValidationError{
 			Detail:  err.Error(),

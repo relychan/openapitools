@@ -46,7 +46,7 @@ func (pc *ProxyClient) ServeHTTP(
 		return
 	}
 
-	requestBody, err := parseHTTPRequestBody(route, writer, request)
+	requestBody, err := pc.parseHTTPRequestBody(route, writer, request)
 	if err != nil {
 		span.SetStatus(codes.Error, "failed to parse request body")
 		span.RecordError(err)

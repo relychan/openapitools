@@ -78,7 +78,14 @@ func NewOpenAPIv3Authenticator(
 	return result, nil
 }
 
-// GetAuthenticator finds a suitable authenticator by security requirements.
+// GetAuthenticator finds a suitable authenticator by security requirements of the operation.
+// Global requirements are used if the operation does not declare any (nil). An empty, non-nil list
+// means that the operation is public.
+//
+// Requirements are alternatives. The first one whose schemes all have credentials is selected.
+// If there is none, available credentials of the first partially matched requirement are used,
+// because the client may forward the remaining ones. Credentials of schemes that are not declared
+// in the requirements are never returned.
 func (oaa *OpenAPIAuthenticator) GetAuthenticator(
 	security []*base.SecurityRequirement,
 ) authscheme.HTTPClientAuthenticator {
@@ -86,44 +93,49 @@ func (oaa *OpenAPIAuthenticator) GetAuthenticator(
 		return nil
 	}
 
-	if len(security) == 0 {
+	if security == nil {
 		security = oaa.security
 	}
 
-	var defaultAuthenticator, authenticator authscheme.HTTPClientAuthenticator
-
-	var isOptional bool
-
-	for _, ss := range oaa.securitySchemes {
-		defaultAuthenticator = ss
-
-		break
-	}
+	var (
+		partial    multiAuthenticator
+		isOptional bool
+	)
 
 	for _, sec := range security {
-		if sec.ContainsEmptyRequirement || sec.Requirements == nil {
+		if sec == nil {
+			continue
+		}
+
+		if sec.Requirements == nil || sec.Requirements.Len() == 0 {
 			isOptional = true
 
 			continue
 		}
 
-		name := sec.Requirements.Oldest().Key
+		authenticators := make(multiAuthenticator, 0, sec.Requirements.Len())
 
-		au, ok := oaa.securitySchemes[name]
-		if ok {
-			authenticator = au
+		for iter := sec.Requirements.Oldest(); iter != nil; iter = iter.Next() {
+			authenticator, ok := oaa.securitySchemes[iter.Key]
+			if ok {
+				authenticators = append(authenticators, authenticator)
+			}
+		}
+
+		if len(authenticators) == sec.Requirements.Len() {
+			return authenticators.unwrap()
+		}
+
+		if len(partial) == 0 {
+			partial = authenticators
 		}
 	}
 
-	if authenticator == nil {
-		if isOptional {
-			return nil
-		}
-
-		return defaultAuthenticator
+	if isOptional {
+		return nil
 	}
 
-	return authenticator
+	return partial.unwrap()
 }
 
 func (oaa *OpenAPIAuthenticator) createAuthenticatorFromSecurityScheme(

@@ -17,7 +17,6 @@ package resthandler
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -110,6 +109,16 @@ func NewRESTfulHandler(
 // Type returns type of the current handler.
 func (*RESTfulHandler) Type() proxyhandler.ProxyActionType {
 	return ProxyActionTypeREST
+}
+
+// CanForwardJSONBody checks if the JSON request body can be forwarded as a stream.
+func (re *RESTfulHandler) CanForwardJSONBody() bool {
+	if re.customRequest != nil && !re.customRequest.IsZero() {
+		return false
+	}
+
+	return re.request == nil || re.request.ContentType == "" ||
+		httpheader.IsContentTypeJSON(re.request.ContentType)
 }
 
 // Handle resolves the HTTP request and proxies that request to the remote server.
@@ -246,7 +255,7 @@ func (re *RESTfulHandler) handleRequest(
 			writer.Header()[httpheader.ContentType] = []string{httpheader.ContentTypeJSON}
 			writer.WriteHeader(resp.StatusCode)
 
-			err = json.NewEncoder(writer).Encode(transformedBody)
+			err = contentencoder.WriteJSON(writer, transformedBody)
 		}
 	}
 

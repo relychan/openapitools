@@ -58,7 +58,7 @@ func ValidateContains(typeSchema *base.Schema, value []any) *httperror.Validatio
 	}
 
 	if typeSchema.MaxContains != nil && containsCount > *typeSchema.MaxContains {
-		return MaxContainsError(*typeSchema.MinContains, containsCount)
+		return MaxContainsError(*typeSchema.MaxContains, containsCount)
 	}
 
 	return nil
@@ -160,6 +160,10 @@ func ValidateNullableBoolean(typeSchema *base.Schema, value *bool) []httperror.V
 		return []httperror.ValidationError{*NotNullError()}
 	}
 
+	if value == nil {
+		return nil
+	}
+
 	return ValidateBoolean(typeSchema, *value)
 }
 
@@ -224,6 +228,10 @@ func ValidateNullableString(typeSchema *base.Schema, value *string) []httperror.
 		return []httperror.ValidationError{*NotNullError()}
 	}
 
+	if value == nil {
+		return nil
+	}
+
 	return ValidateString(typeSchema, *value)
 }
 
@@ -232,11 +240,14 @@ func ValidateNumber[T float32 | float64](
 	typeSchema *base.Schema,
 	value T,
 ) []httperror.ValidationError {
-	if len(typeSchema.Type) > 0 && !slices.Contains(typeSchema.Type, oaschema.Number) {
+	val := float64(value)
+
+	// JSON has a single number type, so decoders return integers as floats.
+	// A number without a fractional part is a valid integer.
+	if len(typeSchema.Type) > 0 && !slices.Contains(typeSchema.Type, oaschema.Number) &&
+		(!slices.Contains(typeSchema.Type, oaschema.Integer) || !isIntegral(val)) {
 		return []httperror.ValidationError{*InvalidTypeError(typeSchema.Type, oaschema.Number)}
 	}
-
-	val := float64(value)
 
 	if !ValidateEnum(typeSchema, value) {
 		return []httperror.ValidationError{
@@ -259,6 +270,10 @@ func ValidateNullableNumber[T float32 | float64](
 		return []httperror.ValidationError{*NotNullError()}
 	}
 
+	if value == nil {
+		return nil
+	}
+
 	return ValidateNumber(typeSchema, *value)
 }
 
@@ -267,7 +282,9 @@ func ValidateInteger[T int | int8 | int16 | int32 | int64 | uint | uint8 | uint1
 	typeSchema *base.Schema,
 	value T,
 ) []httperror.ValidationError {
-	if len(typeSchema.Type) > 0 && !slices.Contains(typeSchema.Type, oaschema.Integer) {
+	// Every integer is also a valid number.
+	if len(typeSchema.Type) > 0 && !slices.Contains(typeSchema.Type, oaschema.Integer) &&
+		!slices.Contains(typeSchema.Type, oaschema.Number) {
 		return []httperror.ValidationError{*InvalidTypeError(typeSchema.Type, oaschema.Integer)}
 	}
 
@@ -290,6 +307,10 @@ func ValidateNullableInteger[T int | int8 | int16 | int32 | int64 | uint | uint8
 ) []httperror.ValidationError {
 	if !CanNull(typeSchema, value == nil) {
 		return []httperror.ValidationError{*NotNullError()}
+	}
+
+	if value == nil {
+		return nil
 	}
 
 	return ValidateInteger(typeSchema, *value)
@@ -591,6 +612,11 @@ func ValidateEnum[T comparable](typeSchema *base.Schema, value T) bool {
 	})
 }
 
+// isIntegral checks if the number is finite and does not have a fractional part.
+func isIntegral(value float64) bool {
+	return !math.IsInf(value, 0) && math.Trunc(value) == value
+}
+
 // validateNumberRules checks multipleOf, maximum, and minimum constraints against a float64 value.
 func validateNumberRules( //nolint:cyclop
 	typeSchema *base.Schema,
@@ -619,7 +645,7 @@ func validateNumberRules( //nolint:cyclop
 	case typeSchema.ExclusiveMinimum != nil &&
 		typeSchema.ExclusiveMinimum.N == 1 &&
 		value <= typeSchema.ExclusiveMinimum.B:
-		errs = append(errs, *MinimumValidationError(typeSchema.ExclusiveMaximum.B, value, true))
+		errs = append(errs, *MinimumValidationError(typeSchema.ExclusiveMinimum.B, value, true))
 	case typeSchema.ExclusiveMinimum != nil &&
 		typeSchema.ExclusiveMinimum.A &&
 		typeSchema.Minimum != nil &&

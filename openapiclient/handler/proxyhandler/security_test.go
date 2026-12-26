@@ -361,7 +361,7 @@ func TestGetAuthenticator_WithSecurityRequirements(t *testing.T) {
 		assert.True(t, result == nil)
 	})
 
-	t.Run("with_default_authenticator", func(t *testing.T) {
+	t.Run("with_unknown_scheme", func(t *testing.T) {
 		apiKeyValue := goenvconf.NewEnvStringValue("test-key")
 		creds := APIKeyCredentials{
 			APIKey: &apiKeyValue,
@@ -401,7 +401,7 @@ func TestGetAuthenticator_WithSecurityRequirements(t *testing.T) {
 		}
 
 		result := auth.GetAuthenticator(security)
-		assert.True(t, result != nil) // Should return default authenticator
+		assert.True(t, result == nil) // Must not send credentials of an undeclared scheme
 	})
 }
 

@@ -28,6 +28,7 @@ import (
 	"github.com/relychan/openapitools/oaschema"
 	"github.com/relychan/openapitools/oasvalidator"
 	"github.com/relychan/openapitools/oasvalidator/contentdecoder"
+	"github.com/relychan/openapitools/oasvalidator/contentencoder"
 	"github.com/relychan/openapitools/openapiclient/handler/proxyhandler"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -84,7 +85,7 @@ func (*RESTfulHandler) postTransformedResponse(
 	err error,
 ) error {
 	isDebug := logger.Enabled(ctx, slog.LevelDebug)
-	if isDebug && err == nil {
+	if !isDebug && err == nil {
 		span.SetStatus(codes.Ok, "")
 
 		return nil
@@ -96,7 +97,8 @@ func (*RESTfulHandler) postTransformedResponse(
 		slog.String("original_content_type", originalContentType),
 	)
 
-	if originalBody != nil {
+	// Bodies may be large and contain sensitive data.
+	if isDebug && originalBody != nil {
 		logAttrs = append(
 			logAttrs,
 			slog.Any("original_body", originalBody),
@@ -108,7 +110,7 @@ func (*RESTfulHandler) postTransformedResponse(
 		}
 	}
 
-	if transformedBody != nil {
+	if isDebug && transformedBody != nil {
 		logAttrs = append(logAttrs, slog.Any("body", transformedBody))
 
 		encodedBody, err := json.Marshal(transformedBody)
@@ -313,9 +315,7 @@ func (re *RESTfulHandler) streamValidatedJSONResponse(
 		return err
 	}
 
-	var decodedBody any
-
-	err := json.NewDecoder(response.Body).Decode(&decodedBody)
+	decodedBody, err := contentdecoder.DecodeExactJSON(response.Body)
 
 	goutils.CloseResponse(response)
 
@@ -331,7 +331,7 @@ func (re *RESTfulHandler) streamValidatedJSONResponse(
 	writer.Header()[httpheader.ContentType] = []string{httpheader.ContentTypeJSON}
 	writer.WriteHeader(response.StatusCode)
 
-	return json.NewEncoder(writer).Encode(decodedBody)
+	return contentencoder.WriteJSON(writer, decodedBody)
 }
 
 func (re *RESTfulHandler) decodeAndStreamJSON(
@@ -358,7 +358,7 @@ func (re *RESTfulHandler) decodeAndStreamJSON(
 	writer.Header()[httpheader.ContentType] = []string{httpheader.ContentTypeJSON}
 	writer.WriteHeader(response.StatusCode)
 
-	return json.NewEncoder(writer).Encode(decoded)
+	return contentencoder.WriteJSON(writer, decoded)
 }
 
 // Stream response directly without validation.

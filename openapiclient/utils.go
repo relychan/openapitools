@@ -27,6 +27,8 @@ import (
 	"github.com/relychan/goutils/httpheader"
 	"github.com/relychan/openapitools/oasvalidator"
 	"github.com/relychan/openapitools/oasvalidator/contentdecoder"
+	"github.com/relychan/openapitools/oasvalidator/contentencoder"
+	"github.com/relychan/openapitools/openapiclient/handler/proxyhandler"
 	"github.com/relychan/openapitools/openapiclient/internal"
 )
 
@@ -94,7 +96,7 @@ func parseServerURL(server *highv3.Server, getEnv goenvconf.GetEnvFunc) (string,
 	return serverURL, nil
 }
 
-func parseHTTPRequestBody(
+func (pc *ProxyClient) parseHTTPRequestBody(
 	route *internal.Route,
 	writer http.ResponseWriter,
 	request *http.Request,
@@ -121,7 +123,17 @@ func parseHTTPRequestBody(
 		return nil, err
 	}
 
-	decodedBody, err := contentdecoder.DecodeJSON(request.Body)
+	var (
+		body any
+		err  error
+	)
+
+	if pc.canForwardRequestBody(route) {
+		body, err = contentencoder.NewBodyReader(request.Body)
+	} else {
+		body, err = contentdecoder.DecodeExactJSON(request.Body)
+	}
+
 	if err != nil {
 		respErr := httperror.NewBadRequestError(httperror.ValidationError{
 			Detail: err.Error(),
@@ -134,7 +146,24 @@ func parseHTTPRequestBody(
 		return nil, respErr
 	}
 
-	return decodedBody, nil
+	return body, nil
+}
+
+// canForwardRequestBody checks if the request body can be streamed to the remote server without decoding,
+// because there is nothing to validate or transform.
+func (pc *ProxyClient) canForwardRequestBody(route *internal.Route) bool {
+	if pc.settings != nil && pc.settings.Strict {
+		return false
+	}
+
+	requestBody := route.Method.Operation.RequestBody
+	if requestBody != nil && requestBody.Content != nil && requestBody.Content.Schema != nil {
+		return false
+	}
+
+	forwarder, ok := route.Method.Handler.(proxyhandler.RequestBodyForwarder)
+
+	return ok && forwarder.CanForwardJSONBody()
 }
 
 func newUnsupportedContentTypeError(

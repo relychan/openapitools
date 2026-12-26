@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/relychan/goutils/httperror"
 	"github.com/relychan/goutils/httpheader"
 	"github.com/relychan/openapitools/oasvalidator"
+	"github.com/relychan/openapitools/oasvalidator/contentdecoder"
 	"github.com/relychan/openapitools/oasvalidator/contentencoder"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
@@ -46,70 +48,48 @@ func (ge *GraphQLHandler) handleTransformResponse(
 	)
 	defer span.End()
 
-	var responseBody any
+	responseBody, err := contentdecoder.DecodeJSON(resp.Body)
+	if err != nil {
+		span.SetStatus(codes.Error, "failed to decode response body")
+		span.RecordError(err)
 
-	if (ge.customResponse.HTTPErrorCode != nil && *ge.customResponse.HTTPErrorCode >= 200) ||
-		len(ge.customResponse.HTTPErrors) > 0 {
-		status, rawBody, gqlError := ge.evaluateGraphQLError(resp)
-		if gqlError != nil {
-			span.SetStatus(codes.Error, "failed to evaluate graphql error")
-			span.RecordError(gqlError)
+		return nil, newGraphQLResponseEncodeError(
+			oasvalidator.ErrCodeResponseTransformError,
+			err,
+		)
+	}
 
-			return nil, gqlError
+	var (
+		status   int
+		gqlError *httperror.ValidationError
+	)
+
+	if ge.customResponse.HTTPErrorCode != nil || len(ge.customResponse.HTTPErrors) > 0 {
+		status, gqlError = ge.evaluateDecodedGraphQLError(responseBody)
+	}
+
+	if gqlError != nil {
+		span.SetStatus(codes.Error, "failed to evaluate graphql error")
+		span.RecordError(gqlError)
+
+		return nil, gqlError
+	}
+
+	if status >= http.StatusBadRequest {
+		resp.StatusCode = status
+
+		httpError := httperror.HTTPError{
+			Status: status,
+			Title:  http.StatusText(status),
+			Detail: "Received errors from the remote server",
 		}
 
-		if status >= http.StatusBadRequest {
-			resp.StatusCode = status
-
-			var extensions map[string]any
-
-			err := json.Unmarshal(rawBody, &extensions)
-			if err != nil {
-				span.SetStatus(codes.Error, "failed to decode graphql error")
-				span.RecordError(err)
-
-				respErr := httperror.NewServerError()
-				respErr.Detail = err.Error()
-
-				return nil, respErr
-			}
-
-			httpError := httperror.HTTPError{
-				Status: status,
-				Title:  http.StatusText(status),
-				Detail: "Received errors from the remote server",
-			}
-
-			if len(extensions) == 0 {
-				return nil, &httpError
-			}
-
-			respError := goutils.NewHTTPErrorWithExtensions(httpError, extensions)
-
-			return nil, respError
+		extensions, ok := responseBody.(map[string]any)
+		if !ok {
+			return nil, &httpError
 		}
 
-		err := json.Unmarshal(rawBody, &responseBody)
-		if err != nil {
-			span.SetStatus(codes.Error, "failed to decode response body")
-			span.RecordError(err)
-
-			return nil, newGraphQLResponseEncodeError(
-				oasvalidator.ErrCodeResponseTransformError,
-				err,
-			)
-		}
-	} else {
-		err := json.NewDecoder(resp.Body).Decode(&responseBody)
-		if err != nil {
-			span.SetStatus(codes.Error, "failed to decode response body")
-			span.RecordError(err)
-
-			return nil, newGraphQLResponseEncodeError(
-				oasvalidator.ErrCodeResponseTransformError,
-				err,
-			)
-		}
+		return nil, goutils.NewHTTPErrorWithExtensions(httpError, extensions)
 	}
 
 	if ge.customResponse.Body == nil || ge.customResponse.Body.IsZero() {
@@ -137,7 +117,7 @@ func (ge *GraphQLHandler) handleTransformResponse(
 // writeTransformResponse is the streaming counterpart of handleTransformResponse: it evaluates
 // GraphQL errors, writes error or success payloads directly to the ResponseWriter, and applies
 // any configured body transformation before writing the final content-typed response.
-func (ge *GraphQLHandler) writeTransformResponse( //nolint:funlen
+func (ge *GraphQLHandler) writeTransformResponse(
 	ctx context.Context,
 	resp *http.Response,
 	writer http.ResponseWriter,
@@ -149,6 +129,11 @@ func (ge *GraphQLHandler) writeTransformResponse( //nolint:funlen
 	)
 	defer span.End()
 
+	if ge.customResponse.Body != nil && !ge.customResponse.Body.IsZero() {
+		return ge.writeTransformedBody(ctx, span, resp, writer)
+	}
+
+	// The body is not transformed. Keep the raw bytes only, without decoding the whole document.
 	status, rawBody, gqlError := ge.evaluateGraphQLError(resp)
 	if gqlError != nil {
 		message := "failed to evaluate graphql error"
@@ -187,29 +172,37 @@ func (ge *GraphQLHandler) writeTransformResponse( //nolint:funlen
 		contentType = httpheader.ContentTypeJSON
 	}
 
-	if ge.customResponse.Body == nil || ge.customResponse.Body.IsZero() {
-		writer.Header()[httpheader.ContentType] = []string{contentType}
-		writer.WriteHeader(resp.StatusCode)
+	writer.Header()[httpheader.ContentType] = []string{contentType}
+	writer.WriteHeader(resp.StatusCode)
 
-		_, err := writer.Write(rawBody)
-		if err != nil {
-			span.SetStatus(codes.Error, "failed to write graphql response")
-			span.RecordError(err)
+	_, err := writer.Write(rawBody)
+	if err != nil {
+		span.SetStatus(codes.Error, "failed to write graphql response")
+		span.RecordError(err)
 
-			return nil, newGraphQLResponseEncodeError(
-				oasvalidator.ErrCodeResponseTransformError,
-				err,
-			)
-		}
-
-		span.SetStatus(codes.Ok, "")
-
-		return nil, nil
+		return nil, newGraphQLResponseEncodeError(
+			oasvalidator.ErrCodeResponseTransformError,
+			err,
+		)
 	}
 
-	var responseBody any
+	span.SetStatus(codes.Ok, "")
 
-	err := json.Unmarshal(rawBody, &responseBody)
+	return nil, nil
+}
+
+// writeTransformedBody decodes the response from the stream, evaluates GraphQL errors
+// and writes the transformed body. The raw response is not kept in memory.
+func (ge *GraphQLHandler) writeTransformedBody(
+	ctx context.Context,
+	span trace.Span,
+	resp *http.Response,
+	writer http.ResponseWriter,
+) (any, error) {
+	responseBody, err := contentdecoder.DecodeExactJSON(resp.Body)
+
+	goutils.CloseResponse(resp)
+
 	if err != nil {
 		span.SetStatus(codes.Error, "failed to decode response body")
 		span.RecordError(err)
@@ -218,6 +211,39 @@ func (ge *GraphQLHandler) writeTransformResponse( //nolint:funlen
 			oasvalidator.ErrCodeResponseTransformError,
 			err,
 		)
+	}
+
+	status, gqlError := ge.evaluateDecodedGraphQLError(responseBody)
+	if gqlError != nil {
+		message := "failed to evaluate graphql error"
+
+		span.SetStatus(codes.Error, message)
+		span.RecordError(gqlError)
+
+		respErr := httperror.NewHTTPError(http.StatusInternalServerError, message)
+		respErr.Errors = []httperror.ValidationError{*gqlError}
+
+		return nil, respErr
+	}
+
+	if status >= http.StatusBadRequest {
+		resp.StatusCode = status
+
+		writer.Header()[httpheader.ContentType] = []string{httpheader.ContentTypeJSON}
+		writer.WriteHeader(status)
+
+		err := contentencoder.WriteJSON(writer, responseBody)
+		if err != nil {
+			span.SetStatus(codes.Error, "failed to write graphql error")
+			span.RecordError(err)
+
+			return nil, newGraphQLResponseEncodeError(
+				oasvalidator.ErrCodeResponseTransformError,
+				err,
+			)
+		}
+
+		return nil, nil
 	}
 
 	transformedBody, err := ge.customResponse.Body.Transform(ctx, responseBody)
@@ -229,6 +255,11 @@ func (ge *GraphQLHandler) writeTransformResponse( //nolint:funlen
 			oasvalidator.ErrCodeResponseTransformError,
 			err,
 		)
+	}
+
+	contentType := ge.customResponse.ContentType
+	if contentType == "" {
+		contentType = httpheader.ContentTypeJSON
 	}
 
 	writer.Header()[httpheader.ContentType] = []string{contentType}
@@ -297,14 +328,8 @@ func (ge *GraphQLHandler) evaluateGraphQLError(
 		return http.StatusInternalServerError, nil, err
 	}
 
-	statusCode := http.StatusOK
-
-	if ge.customResponse.HTTPErrorCode != nil && *ge.customResponse.HTTPErrorCode >= 200 {
-		statusCode = *ge.customResponse.HTTPErrorCode
-	}
-
 	if len(ge.customResponse.HTTPErrors) == 0 {
-		return statusCode, rawBytes, nil
+		return ge.evaluateErrorStatus(nil), rawBytes, nil
 	}
 
 	var gqlErrors any
@@ -319,7 +344,38 @@ func (ge *GraphQLHandler) evaluateGraphQLError(
 		return http.StatusInternalServerError, nil, respErr
 	}
 
-L:
+	return ge.evaluateErrorStatus(gqlErrors), rawBytes, nil
+}
+
+// evaluateDecodedGraphQLError is the counterpart of evaluateGraphQLError for decoded responses.
+func (ge *GraphQLHandler) evaluateDecodedGraphQLError(
+	responseBody any,
+) (int, *httperror.ValidationError) {
+	body, ok := responseBody.(map[string]any)
+	if !ok || body["errors"] == nil {
+		return http.StatusOK, nil
+	}
+
+	gqlErrors, ok := body["errors"].([]any)
+	if !ok {
+		return http.StatusInternalServerError, &httperror.ValidationError{
+			Detail: fmt.Sprintf(
+				"Invalid errors in GraphQL response. Expected an array, got: %T",
+				body["errors"],
+			),
+			Code: oasvalidator.ErrCodeRemoteServerError,
+		}
+	}
+
+	if len(gqlErrors) == 0 {
+		return http.StatusOK, nil
+	}
+
+	return ge.evaluateErrorStatus(gqlErrors), nil
+}
+
+// evaluateErrorStatus finds the HTTP status of GraphQL errors by the configured rules.
+func (ge *GraphQLHandler) evaluateErrorStatus(gqlErrors any) int {
 	for _, rule := range ge.customResponse.HTTPErrors {
 		for _, expr := range rule.Expressions {
 			result, err := expr.Search(gqlErrors)
@@ -328,12 +384,14 @@ L:
 			}
 
 			if isEvaluatedError(result) {
-				statusCode = rule.Status
-
-				break L
+				return rule.Status
 			}
 		}
 	}
 
-	return statusCode, rawBytes, nil
+	if ge.customResponse.HTTPErrorCode != nil && *ge.customResponse.HTTPErrorCode >= 200 {
+		return *ge.customResponse.HTTPErrorCode
+	}
+
+	return http.StatusOK
 }

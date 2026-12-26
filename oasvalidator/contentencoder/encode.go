@@ -43,7 +43,7 @@ func Encode(contentType string, body any, media *oaschema.MediaType) ([]byte, er
 func Write(writer io.Writer, contentType string, body any, media *oaschema.MediaType) (int, error) {
 	switch {
 	case httpheader.IsContentTypeJSON(contentType):
-		return -1, json.NewEncoder(writer).Encode(body)
+		return -1, WriteJSON(writer, body)
 	case httpheader.IsContentTypeXML(contentType):
 		return WriteXML(writer, body)
 	case httpheader.IsContentTypeText(contentType):
