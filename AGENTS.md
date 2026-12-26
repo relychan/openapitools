@@ -122,6 +122,10 @@ Cookie parameters are validated by `ServeHTTP` only. `Execute()` and `Stream()` 
 
 `settings.maxRequestBodySize` (bytes, unlimited if zero or unset) limits bodies received by `ServeHTTP`; larger requests get a `413`. `Execute()` and `Stream()` are not limited because the caller provides the body. Bodies of unknown length are read up to the limit before the upstream request starts: `gohttpc` records a failed request body as an upstream failure, so aborting a stream could open the circuit breaker of a healthy server.
 
+### Response content type
+
+`ServeHTTP()` and `Stream()` always send `X-Content-Type-Options: nosniff`. If the upstream response has a body but no `Content-Type`, REST responses are sent as `application/octet-stream`. Never leave the header unset: `net/http` would guess it and may serve the body as HTML (XSS).
+
 ### Handler dispatch
 
 Each OpenAPI operation gets exactly one handler, selected by the `x-rely-proxy-action` extension type field:

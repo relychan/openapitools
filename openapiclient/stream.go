@@ -31,6 +31,7 @@ func (pc *ProxyClient) ServeHTTP(
 	pc.limitRequestBody(writer, request)
 
 	writer = newTrackingResponseWriter(writer)
+	setNoSniffHeader(writer)
 
 	spanName := pc.buildSpanName("Stream", request.URL.Path)
 
@@ -95,6 +96,7 @@ func (pc *ProxyClient) Stream(
 	request *proxyhandler.Request,
 ) (*http.Response, error) {
 	writer = newTrackingResponseWriter(writer)
+	setNoSniffHeader(writer)
 
 	spanName := pc.buildSpanName("Stream", request.Path())
 

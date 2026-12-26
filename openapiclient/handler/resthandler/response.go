@@ -536,6 +536,8 @@ type bufferedReadCloser struct {
 	io.Closer
 }
 
+const contentTypeOctetStream = "application/octet-stream"
+
 // Stream response directly without validation.
 func streamResponseDirectly(
 	contentType string,
@@ -544,6 +546,10 @@ func streamResponseDirectly(
 ) error {
 	if contentType != "" {
 		writer.Header()[httpheader.ContentType] = []string{contentType}
+	} else if writer.Header().Get(httpheader.ContentType) == "" {
+		// Without a content type, net/http guesses it from the body and may serve the body as HTML,
+		// which allows cross-site scripting if the body has unescaped user inputs.
+		writer.Header()[httpheader.ContentType] = []string{contentTypeOctetStream}
 	}
 
 	writer.WriteHeader(response.StatusCode)

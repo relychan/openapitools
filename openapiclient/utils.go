@@ -73,6 +73,12 @@ func writeErrorResponse(ctx context.Context, writer http.ResponseWriter, status 
 	_, _ = writer.Write(append(body, '\n'))
 }
 
+// setNoSniffHeader prevents browsers from guessing the content type of the response,
+// so that a response which is not HTML is never rendered as HTML.
+func setNoSniffHeader(writer http.ResponseWriter) {
+	writer.Header().Set("X-Content-Type-Options", "nosniff")
+}
+
 // writeRouteErrorResponse writes the error of a request without any matching route.
 func (pc *ProxyClient) writeRouteErrorResponse(
 	ctx context.Context,
