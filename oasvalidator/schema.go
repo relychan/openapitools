@@ -243,9 +243,7 @@ func validateAllOfSchema( //nolint:gocognit,gocyclo,cyclop,funlen,maintidx
 			schema.MultipleOf = allOf.MultipleOf
 		}
 
-		if allOf.Not != nil && schema.Not == nil {
-			schema.Not = allOf.Not
-		}
+		schema.Not = mergeSchemaNot(schema.Not, allOf.Not)
 
 		if allOf.Pattern != "" && schema.Pattern == "" {
 			schema.Pattern = allOf.Pattern
@@ -300,6 +298,20 @@ func validateAllOfSchema( //nolint:gocognit,gocyclo,cyclop,funlen,maintidx
 	schema.AllOf = nil
 
 	return nil
+}
+
+// mergeSchemaNot merges not schemas. A value must not match any of them.
+func mergeSchemaNot(dest, src *base.SchemaProxy) *base.SchemaProxy {
+	switch {
+	case src == nil:
+		return dest
+	case dest == nil:
+		return src
+	default:
+		return base.CreateSchemaProxy(&base.Schema{
+			AnyOf: []*base.SchemaProxy{dest, src},
+		})
+	}
 }
 
 // mergeOrderedMap merges keys of src that do not exist in dest. Unlike [oaschema.MergeDefaultOrderedMap],

@@ -127,6 +127,11 @@ func ValidateValue(typeSchema *base.Schema, value any) []httperror.ValidationErr
 		validationErrors = append(validationErrors, validateOneOf(typeSchema.OneOf, value)...)
 	}
 
+	notErr := validateNot(typeSchema.Not, value)
+	if notErr != nil {
+		validationErrors = append(validationErrors, *notErr)
+	}
+
 	return validationErrors
 }
 
@@ -367,7 +372,7 @@ func ValidateArrayAndItems[T any](
 	}
 
 	itemSchema := typeSchema.Items.A.Schema()
-	if oaschema.IsSchemaTypeEmpty(itemSchema) {
+	if itemSchema == nil || (oaschema.IsSchemaTypeEmpty(itemSchema) && itemSchema.Not == nil) {
 		return errs
 	}
 

@@ -23,7 +23,7 @@ import (
 	"github.com/relychan/openapitools/oasvalidator"
 )
 
-// DecodeCookieParameters decodes header parameters from the header map value.
+// DecodeCookieParameters decodes cookie parameters from request cookies.
 // Each header value is encoded differently on each style, according to the [OpenAPI specification].
 //
 // [OpenAPI specification](https://github.com/OAI/OpenAPI-Specification/blob/3.2.0/versions/3.2.0.md#style-examples)
@@ -67,23 +67,17 @@ func decodeCookieParameter(
 	cookies []*http.Cookie,
 ) (any, []httperror.ValidationError) {
 	if definition.Content != nil {
-		rawValues, err := findCookies(cookies, definition, true)
-		if err != nil {
-			return nil, []httperror.ValidationError{*err}
-		}
-
-		result, errs := decodeParameterFromContent(definition, rawValues)
-		if len(errs) > 0 {
-			return nil, enrichCookieErrors(errs, definition.Name)
-		}
-
-		return result, nil
+		return decodeCookieContentParameter(definition, cookies)
 	}
 
 	if definition.Schema == nil {
-		rawValues, err := findCookies(cookies, definition, true)
+		rawValues, err := findCookies(cookies, definition, false)
 		if err != nil {
 			return nil, []httperror.ValidationError{*err}
+		}
+
+		if len(rawValues) == 0 {
+			return nil, nil
 		}
 
 		rawResults := splitArrayParams(rawValues)
@@ -149,6 +143,34 @@ func decodeCookieParameter(
 	}
 
 	result, errs := decoder.Decode(schemaTypes)
+	if len(errs) > 0 {
+		return nil, enrichCookieErrors(errs, definition.Name)
+	}
+
+	return result, nil
+}
+
+// decodeCookieContentParameter decodes a cookie whose value is encoded with a media type.
+func decodeCookieContentParameter(
+	definition *oaschema.Parameter,
+	cookies []*http.Cookie,
+) (any, []httperror.ValidationError) {
+	var nullable bool
+
+	if definition.Content.Schema != nil {
+		_, nullable = oaschema.GetSchemaTypes(definition.Content.Schema)
+	}
+
+	rawValues, err := findCookies(cookies, definition, nullable)
+	if err != nil {
+		return nil, []httperror.ValidationError{*err}
+	}
+
+	if len(rawValues) == 0 {
+		return nil, nil
+	}
+
+	result, errs := decodeParameterFromContent(definition, rawValues)
 	if len(errs) > 0 {
 		return nil, enrichCookieErrors(errs, definition.Name)
 	}
