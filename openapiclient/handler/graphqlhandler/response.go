@@ -262,11 +262,31 @@ func (ge *GraphQLHandler) writeTransformedBody(
 		contentType = httpheader.ContentTypeJSON
 	}
 
-	writer.Header()[httpheader.ContentType] = []string{contentType}
+	// Encode the body before writing the response header,
+	// so encoding errors can still be returned as an error response.
+	// Only the first part of a large JSON body is checked because the rest is streamed.
+	bodyReader, encodedContentType, err := contentencoder.NewReader(
+		contentType,
+		transformedBody,
+		nil,
+		nil,
+	)
+	if err != nil {
+		span.SetStatus(codes.Error, "failed to encode response body")
+		span.RecordError(err)
+
+		return transformedBody, newGraphQLResponseEncodeError(
+			oasvalidator.ErrCodeResponseEncodeBodyError,
+			err,
+		)
+	}
+
+	writer.Header()[httpheader.ContentType] = []string{encodedContentType}
 	writer.WriteHeader(resp.StatusCode)
 
-	_, err = contentencoder.Write(writer, contentType, transformedBody, nil)
+	err = contentencoder.CopyAndClose(writer, bodyReader)
 	if err != nil {
+		// The response header was written. The error can't be sent to the client anymore.
 		span.SetStatus(codes.Error, "failed to write response body")
 		span.RecordError(err)
 
@@ -332,9 +352,10 @@ func (ge *GraphQLHandler) evaluateGraphQLError(
 		return ge.evaluateErrorStatus(nil), rawBytes, nil
 	}
 
-	var gqlErrors any
+	// Evaluate rules against the whole GraphQL response object, e.g. errors[0].extensions.code == 'NOT_FOUND'.
+	var gqlResponse any
 
-	err = json.Unmarshal(rawErrors, &gqlErrors)
+	err = json.Unmarshal(rawBytes, &gqlResponse)
 	if err != nil {
 		respErr := &httperror.ValidationError{
 			Detail: err.Error(),
@@ -344,7 +365,7 @@ func (ge *GraphQLHandler) evaluateGraphQLError(
 		return http.StatusInternalServerError, nil, respErr
 	}
 
-	return ge.evaluateErrorStatus(gqlErrors), rawBytes, nil
+	return ge.evaluateErrorStatus(gqlResponse), rawBytes, nil
 }
 
 // evaluateDecodedGraphQLError is the counterpart of evaluateGraphQLError for decoded responses.
@@ -371,14 +392,15 @@ func (ge *GraphQLHandler) evaluateDecodedGraphQLError(
 		return http.StatusOK, nil
 	}
 
-	return ge.evaluateErrorStatus(gqlErrors), nil
+	return ge.evaluateErrorStatus(body), nil
 }
 
 // evaluateErrorStatus finds the HTTP status of GraphQL errors by the configured rules.
-func (ge *GraphQLHandler) evaluateErrorStatus(gqlErrors any) int {
+// Rules are evaluated against the whole GraphQL response object.
+func (ge *GraphQLHandler) evaluateErrorStatus(gqlResponse any) int {
 	for _, rule := range ge.customResponse.HTTPErrors {
 		for _, expr := range rule.Expressions {
-			result, err := expr.Search(gqlErrors)
+			result, err := expr.Search(gqlResponse)
 			if err != nil {
 				continue
 			}

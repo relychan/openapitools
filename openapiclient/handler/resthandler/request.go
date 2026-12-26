@@ -22,8 +22,6 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/pb33f/libopenapi/datamodel/high/base"
-	highv3 "github.com/pb33f/libopenapi/datamodel/high/v3"
 	"github.com/relychan/gohttpc"
 	"github.com/relychan/goutils"
 	"github.com/relychan/goutils/httperror"
@@ -187,20 +185,10 @@ func (re *RESTfulHandler) transformRequest( //nolint:gocognit,cyclop,funlen
 		}
 	}
 
-	contentType := re.getDestinedContentType(request)
-
-	reader, ok := newBody.(io.Reader)
-	if ok && reader != nil {
-		req.Header()[httpheader.ContentType] = []string{contentType}
-		req.SetBody(reader)
-
-		return req, nil
-	}
-
 	if re.customRequest.Body == nil {
 		err = re.setOriginalBody(req, request)
 	} else {
-		err = re.setEncodedBody(req, contentType, newBody)
+		err = re.setEncodedBody(req, request, re.getDestinedContentType(request), newBody)
 	}
 
 	if err != nil {
@@ -215,63 +203,55 @@ func (re *RESTfulHandler) setOriginalBody(
 	req *gohttpc.RequestWithClient,
 	request *proxyhandler.Request,
 ) error {
+	body := request.Body()
+	if body == nil {
+		return nil
+	}
+
 	contentType := re.getDestinedContentType(request)
 
-	reader, ok := request.Body().(io.Reader)
-	if ok && reader != nil {
-		// The reader is not encoded, so the content type of the client describes it best.
+	switch body.(type) {
+	case io.Reader, []byte:
+		// The raw body is not encoded, so the content type of the client describes it best.
 		originalContentType := httpheader.GetHeaderValue(request.Header(), httpheader.ContentType)
 		if originalContentType != "" {
 			contentType = originalContentType
 		}
-
-		req.Header()[httpheader.ContentType] = []string{contentType}
-		req.SetBody(reader)
-
-		return nil
+	default:
 	}
 
-	if request.Body() == nil {
-		return nil
-	}
-
-	return re.setEncodedBody(req, contentType, request.Body())
+	return re.setEncodedBody(req, request, contentType, body)
 }
 
 // setEncodedBody encodes the body by content type and sets it to the request.
+// Readers and bytes are sent as they are.
 func (re *RESTfulHandler) setEncodedBody(
 	req *gohttpc.RequestWithClient,
+	request *proxyhandler.Request,
 	contentType string,
 	body any,
 ) error {
-	var (
-		bodyReader  io.Reader
-		encodedBody []byte
-		err         error
-	)
+	switch typedBody := body.(type) {
+	case io.Reader:
+		req.Header()[httpheader.ContentType] = []string{contentType}
+		req.SetBody(typedBody)
 
-	switch {
-	case httpheader.IsContentTypeJSON(contentType):
-		bodyReader, err = contentencoder.NewJSONReader(body)
-	case httpheader.IsContentTypeMultipartForm(contentType):
-		media := &highv3.MediaType{}
+		return nil
+	case []byte:
+		req.Header()[httpheader.ContentType] = []string{contentType}
+		req.SetBody(bytes.NewReader(typedBody))
 
-		if re.request != nil {
-			media.Encoding = re.request.Encoding
-
-			if re.request.Schema != nil {
-				media.Schema = base.CreateSchemaProxy(re.request.Schema)
-			}
-		}
-
-		// The encoder returns the content type with the boundary.
-		encodedBody, contentType, err = contentencoder.EncodeMultipartForm(body, nil, media)
-		bodyReader = bytes.NewReader(encodedBody)
+		return nil
 	default:
-		encodedBody, err = contentencoder.Encode(contentType, body, re.request)
-		bodyReader = bytes.NewReader(encodedBody)
 	}
 
+	// The multipart encoder returns the content type with the boundary.
+	bodyReader, finalContentType, err := contentencoder.NewReader(
+		contentType,
+		body,
+		re.request,
+		request.Header(),
+	)
 	if err != nil {
 		errDetail, ok := errors.AsType[*httperror.ValidationError](err)
 		if !ok {
@@ -287,7 +267,7 @@ func (re *RESTfulHandler) setEncodedBody(
 		return respErr
 	}
 
-	req.Header()[httpheader.ContentType] = []string{contentType}
+	req.Header()[httpheader.ContentType] = []string{finalContentType}
 	req.SetBody(bodyReader)
 
 	return nil

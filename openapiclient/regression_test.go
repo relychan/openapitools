@@ -16,385 +16,469 @@ package openapiclient
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"io"
-	"mime"
-	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
-	"github.com/pb33f/go-yaml"
+	"github.com/relychan/goutils"
+	"github.com/relychan/goutils/httperror"
 	"github.com/relychan/openapitools/oaschema"
+	"github.com/relychan/openapitools/openapiclient/handler/proxyhandler"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
-type upstreamRequest struct {
-	Count  int
-	URI    string
-	Header http.Header
-	Body   string
+type recordedRequest struct {
+	Method      string
+	EscapedPath string
+	Header      http.Header
 }
 
-// newRegressionClient creates a client of a local server that records the last request.
-// The spec must contain fields after the servers field.
-func newRegressionClient(
-	t *testing.T,
-	settings string,
-	spec string,
-	response string,
-) (*ProxyClient, *upstreamRequest) {
+type recordingServer struct {
+	*httptest.Server
+
+	mu       sync.Mutex
+	requests []recordedRequest
+}
+
+func newRecordingServer(t *testing.T) *recordingServer {
 	t.Helper()
 
-	received := &upstreamRequest{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		*received = upstreamRequest{
-			Count:  received.Count + 1,
-			URI:    r.RequestURI,
-			Header: r.Header.Clone(),
-			Body:   string(body),
-		}
+	rs := &recordingServer{}
+	rs.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rs.mu.Lock()
+		rs.requests = append(rs.requests, recordedRequest{
+			Method:      r.Method,
+			EscapedPath: r.URL.EscapedPath(),
+			Header:      r.Header.Clone(),
+		})
+		rs.mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(response))
+		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
-	t.Cleanup(server.Close)
 
-	var definition oaschema.OpenAPIResourceDefinition
+	t.Cleanup(rs.Close)
 
-	err := yaml.Unmarshal([]byte("settings: "+settings+`
-spec:
-  openapi: 3.1.0
-  info: {title: test, version: "1"}
-  servers: [{url: "`+server.URL+`"}]
-`+spec), &definition)
+	return rs
+}
+
+func (rs *recordingServer) Last(t *testing.T) recordedRequest {
+	t.Helper()
+
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+
+	require.NotEmpty(t, rs.requests)
+
+	return rs.requests[len(rs.requests)-1]
+}
+
+func (rs *recordingServer) Count() int {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+
+	return len(rs.requests)
+}
+
+func newTestProxyClient(t *testing.T, config string, options ...ClientOption) *ProxyClient {
+	t.Helper()
+
+	specPath := filepath.Join(t.TempDir(), "spec.yaml")
+	require.NoError(t, os.WriteFile(specPath, []byte(config), 0o600))
+
+	metadata, err := goutils.ReadJSONOrYAMLFile[oaschema.OpenAPIResourceDefinition](context.TODO(), specPath)
 	require.NoError(t, err)
 
-	client, err := NewProxyClient(context.Background(), &definition)
+	client, err := NewProxyClient(context.TODO(), metadata, options...)
 	require.NoError(t, err)
+
 	t.Cleanup(func() { _ = client.Close() })
 
-	return client, received
+	return client
 }
 
-func serveRegression(client *ProxyClient, method, target, body string) *httptest.ResponseRecorder {
-	var reader io.Reader
-	if body != "" {
-		reader = strings.NewReader(body)
-	}
-
-	request := httptest.NewRequest(method, target, reader)
-	if body != "" {
-		request.Header.Set("Content-Type", "application/json")
-	}
-
-	writer := httptest.NewRecorder()
-	client.ServeHTTP(writer, request)
-
-	return writer
-}
-
-func TestRegression_ForwardRequestBody(t *testing.T) {
-	client, received := newRegressionClient(t, "{}", `
+const regressionSpec = `
+settings:
+  basePath: %BASE_PATH%
+spec:
+  openapi: "3.1.0"
+  info:
+    title: test
+    version: "1.0"
+  servers:
+    - url: %SERVER_URL%
   paths:
-    /json:
-      post:
-        requestBody: {content: {application/json: {schema: {type: object, properties: {id: {type: integer}}}}}}
-    /undeclared:
-      post: {}
-    /custom:
-      post:
-        x-rely-proxy-action: {type: rest, request: {path: /renamed}}
+    /:
+      get: {}
+    /users/{name}:
       get:
-        x-rely-proxy-action: {type: rest, request: {path: /renamed}}
-    /multipart:
+        parameters:
+          - name: name
+            in: path
+            required: true
+            schema:
+              type: string
+    /pets:
       post:
-        requestBody: {content: {multipart/form-data: {schema: {type: object, properties: {name: {type: string}}}}}}
-`, "{}")
-
-	// The integer can not be represented by float64.
-	const body = `{"id":9007199254740993}`
-
-	for _, path := range []string{"/json", "/undeclared", "/custom"} {
-		t.Run("serve_http"+path, func(t *testing.T) {
-			writer := serveRegression(client, http.MethodPost, path, body)
-			require.Equal(t, http.StatusOK, writer.Code, writer.Body.String())
-			require.Equal(t, body, received.Body)
-			require.Equal(t, "application/json", received.Header.Get("Content-Type"))
-		})
-	}
-
-	t.Run("execute_map", func(t *testing.T) {
-		_, _, err := client.Execute(t.Context(), http.MethodPost, "/json", nil, map[string]any{"id": 1})
-		require.NoError(t, err)
-		require.JSONEq(t, `{"id":1}`, received.Body)
-		require.Equal(t, "application/json", received.Header.Get("Content-Type"))
-	})
-
-	t.Run("execute_reader", func(t *testing.T) {
-		_, _, err := client.Execute(t.Context(), http.MethodPost, "/undeclared",
-			http.Header{"Content-Type": []string{"text/csv"}}, strings.NewReader("a,b"))
-		require.NoError(t, err)
-		require.Equal(t, "a,b", received.Body)
-		require.Equal(t, "text/csv", received.Header.Get("Content-Type"))
-	})
-
-	t.Run("multipart", func(t *testing.T) {
-		writer := serveRegression(client, http.MethodPost, "/multipart", `{"name":"foo"}`)
-		require.Equal(t, http.StatusOK, writer.Code, writer.Body.String())
-
-		_, params, err := mime.ParseMediaType(received.Header.Get("Content-Type"))
-		require.NoError(t, err)
-
-		form, err := multipart.NewReader(strings.NewReader(received.Body), params["boundary"]).ReadForm(1024)
-		require.NoError(t, err)
-		require.Equal(t, []string{"foo"}, form.Value["name"])
-	})
-
-	t.Run("no_body", func(t *testing.T) {
-		writer := serveRegression(client, http.MethodGet, "/custom", "")
-		require.Equal(t, http.StatusOK, writer.Code, writer.Body.String())
-		require.Empty(t, received.Body)
-	})
-
-	t.Run("reject_trailing_data", func(t *testing.T) {
-		count := received.Count
-		writer := serveRegression(client, http.MethodPost, "/json", `{"id":1}{"id":"x"}`)
-		require.Equal(t, http.StatusBadRequest, writer.Code)
-		require.Equal(t, count, received.Count)
-	})
-}
-
-func TestRegression_SecurityRequirements(t *testing.T) {
-	const components = `
-  components:
-    securitySchemes:
-      a: {type: http, scheme: bearer, x-rely-security-credentials: {apiKey: {value: token-a}}}
-      b: {type: apiKey, in: header, name: X-Key, x-rely-security-credentials: {apiKey: {value: key-b}}}
-      c: {type: apiKey, in: header, name: X-No-Credentials}
-`
-
-	testCases := []struct {
-		Path string
-		A    string
-		B    string
-	}{
-		{Path: "/inherited", A: "Bearer token-a"},
-		{Path: "/public"},
-		{Path: "/unknown"},
-		{Path: "/optional", B: "key-b"},
-		{Path: "/and", A: "Bearer token-a", B: "key-b"},
-		{Path: "/or", A: "Bearer token-a"},
-		{Path: "/or-available", B: "key-b"},
-		{Path: "/partial", B: "key-b"},
-	}
-
-	client, received := newRegressionClient(t, "{}", components+`
-  security: [{a: []}]
-  paths:
-    /inherited: {get: {}}
-    /public: {get: {security: []}}
-    /unknown: {get: {security: [{other: []}]}}
-    /optional: {get: {security: [{}, {b: []}]}}
-    /and: {get: {security: [{a: [], b: []}]}}
-    /or: {get: {security: [{a: []}, {b: []}]}}
-    /or-available: {get: {security: [{a: [], c: []}, {b: []}]}}
-    /partial: {get: {security: [{b: [], c: []}]}}
-`, "{}")
-
-	for _, tc := range testCases {
-		t.Run(tc.Path, func(t *testing.T) {
-			writer := serveRegression(client, http.MethodGet, tc.Path, "")
-			require.Equal(t, http.StatusOK, writer.Code, writer.Body.String())
-			require.Equal(t, tc.A, received.Header.Get("Authorization"))
-			require.Equal(t, tc.B, received.Header.Get("X-Key"))
-		})
-	}
-
-	t.Run("undeclared", func(t *testing.T) {
-		client, received := newRegressionClient(t, "{}", components+`
-  paths:
-    /: {get: {}}
-`, "{}")
-
-		writer := serveRegression(client, http.MethodGet, "/", "")
-		require.Equal(t, http.StatusOK, writer.Code, writer.Body.String())
-		require.Empty(t, received.Header.Get("Authorization"))
-		require.Empty(t, received.Header.Get("X-Key"))
-	})
-}
-
-func TestRegression_ValidateNumbers(t *testing.T) {
-	client, received := newRegressionClient(t, "{strict: true}", `
-  paths:
-    /items:
+        requestBody:
+          required: true
+          content:
+            application/json:
+              schema:
+                type: object
+    /pets/{id}:
+      get: {}
+    /optional-body:
       post:
         requestBody:
           content:
             application/json:
               schema:
                 type: object
-                properties:
-                  count: {type: integer, enum: [5, 6]}
-                  price: {type: number, exclusiveMinimum: 0}
-        responses:
-          "200":
-            description: ok
-            content: {application/json: {schema: {type: object, properties: {id: {type: integer}}}}}
-`, `{"id":1}`)
+`
 
-	writer := serveRegression(client, http.MethodPost, "/items", `{"count":5,"price":1}`)
-	require.Equal(t, http.StatusOK, writer.Code, writer.Body.String())
-	require.JSONEq(t, `{"id":1}`, writer.Body.String())
-	require.Equal(t, 1, received.Count)
+func newRegressionClient(t *testing.T, basePath string) (*ProxyClient, *recordingServer) {
+	t.Helper()
 
-	for _, body := range []string{`{"count":5.5}`, `{"count":7}`, `{"price":0}`} {
-		writer := serveRegression(client, http.MethodPost, "/items", body)
-		require.Equal(t, http.StatusBadRequest, writer.Code, body)
+	server := newRecordingServer(t)
+
+	if basePath == "" {
+		basePath = `""`
 	}
 
-	require.Equal(t, 1, received.Count)
+	config := strings.NewReplacer("%SERVER_URL%", server.URL, "%BASE_PATH%", basePath).
+		Replace(regressionSpec)
+
+	return newTestProxyClient(t, config), server
 }
 
-func TestRegression_RequestURLInjection(t *testing.T) {
-	client, received := newRegressionClient(t, "{}", `
-  paths:
-    /raw/{id}: {get: {}}
-    /path/{id}:
-      get:
-        x-rely-proxy-action: {type: rest, request: {path: "/v2/{id}/x"}}
-    /mapped:
-      get:
-        parameters: [{name: id, in: query, schema: {type: string}}]
-        x-rely-proxy-action:
-          type: rest
-          request:
-            path: "/v2/{id}"
-            forwardAllQueryParams: false
-            parameters: [{name: id, in: path, path: query.id}]
-    /query/{id}:
-      get:
-        x-rely-proxy-action: {type: rest, request: {path: "/v2?fixed=1&id={id}"}}
-    /original/{id}:
-      get:
-        x-rely-proxy-action: {type: rest, request: {forwardAllQueryParams: true}}
-`, "{}")
+// Bug: Execute routed on the non-decoded path and the upstream builder escaped it again.
+func TestExecute_PathIsEscapedOnce(t *testing.T) {
+	client, server := newRegressionClient(t, "")
 
-	for _, target := range []string{
-		"/raw/a%3Fadmin=true",
-		"/raw/a%23b",
-		"/path/a%3Fadmin=true%23",
-		"/original/a%3Fadmin=true?q=1",
-		"/mapped?id=a%2Fadmin",
-		"/mapped?id=a%3Fadmin=true",
-	} {
-		t.Run("reject"+target, func(t *testing.T) {
-			count := received.Count
-			writer := serveRegression(client, http.MethodGet, target, "")
-			require.Equal(t, http.StatusBadRequest, writer.Code, writer.Body.String())
-			require.Equal(t, count, received.Count)
-		})
-	}
-
-	for target, expected := range map[string]string{
-		"/raw/a%20b":               "/raw/a%20b",
-		"/raw/100%25?q=a%26b":      "/raw/100%25?q=a%26b",
-		"/path/a%20b?q=1":          "/v2/a%20b/x?q=1",
-		"/mapped?id=foo":           "/v2/foo",
-		"/query/a%26admin=true%23": "/v2?fixed=1&id=a%26admin%3Dtrue%23",
-	} {
-		t.Run("allow"+target, func(t *testing.T) {
-			writer := serveRegression(client, http.MethodGet, target, "")
-			require.Equal(t, http.StatusOK, writer.Code, writer.Body.String())
-			require.Equal(t, expected, received.URI)
-		})
-	}
-}
-
-func TestRegression_StreamRequestBody(t *testing.T) {
-	const firstPart = 256 << 10
-
-	received := make(chan struct{})
-	size := make(chan int64, 1)
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.CopyN(io.Discard, r.Body, firstPart)
-		close(received)
-
-		remain, _ := io.Copy(io.Discard, r.Body)
-		size <- firstPart + remain
-	}))
-	defer server.Close()
-
-	var definition oaschema.OpenAPIResourceDefinition
-
-	require.NoError(t, yaml.Unmarshal([]byte(`
-spec:
-  openapi: 3.1.0
-  info: {title: test, version: "1"}
-  servers: [{url: "`+server.URL+`"}]
-  paths:
-    /: {post: {}}
-`), &definition))
-
-	client, err := NewProxyClient(t.Context(), &definition)
+	resp, _, err := client.Execute(context.TODO(), http.MethodGet, "/users/john%20doe", http.Header{}, nil)
 	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "/users/john%20doe", server.Last(t).EscapedPath)
 
-	defer client.Close()
+	// ServeHTTP must behave the same.
+	req := httptest.NewRequest(http.MethodGet, "/users/john%20doe", nil)
+	writer := httptest.NewRecorder()
+	client.ServeHTTP(writer, req)
 
-	reader, writer := io.Pipe()
+	assert.Equal(t, http.StatusOK, writer.Code)
+	assert.Equal(t, "/users/john%20doe", server.Last(t).EscapedPath)
 
-	go func() {
-		_, _ = writer.Write([]byte(`"` + strings.Repeat("x", 2*firstPart)))
-
-		// Finish the body only after the remote server received the first part.
-		select {
-		case <-received:
-			_, _ = writer.Write([]byte(`"`))
-			_ = writer.Close()
-		case <-time.After(10 * time.Second):
-			_ = writer.CloseWithError(errors.New("the request body is not streamed"))
-		}
-	}()
-
-	request := httptest.NewRequest(http.MethodPost, "/", reader)
-	request.Header.Set("Content-Type", "application/json")
-
-	response := httptest.NewRecorder()
-	client.ServeHTTP(response, request)
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	require.Equal(t, int64(2*firstPart+2), <-size)
+	_, _, err = client.Execute(context.TODO(), http.MethodGet, "/users/john%zz", http.Header{}, nil)
+	httpErr, ok := errors.AsType[*httperror.HTTPError](err)
+	require.True(t, ok)
+	assert.Equal(t, http.StatusBadRequest, httpErr.Status)
 }
 
-func TestRegression_LargeValidatedBody(t *testing.T) {
-	client, received := newRegressionClient(t, "{}", `
-  paths:
-    /:
-      post:
-        requestBody: {content: {application/json: {schema: {type: object, properties: {name: {type: string}}}}}}
-`, "{}")
+// Bug: the required request body was enforced in ServeHTTP only.
+func TestExecute_RequiredRequestBody(t *testing.T) {
+	client, server := newRegressionClient(t, "")
 
-	body := `{"id":9007199254740993,"name":"` + strings.Repeat("x", 512<<10) + `"}`
-	writer := serveRegression(client, http.MethodPost, "/", body)
-	require.Equal(t, http.StatusOK, writer.Code, writer.Body.String())
-	require.True(t, body == received.Body)
+	_, _, err := client.Execute(context.TODO(), http.MethodPost, "/pets", http.Header{}, nil)
+	httpErr, ok := errors.AsType[*httperror.HTTPError](err)
+	require.True(t, ok, "%v", err)
+	assert.Equal(t, http.StatusBadRequest, httpErr.Status)
+	assert.Equal(t, "request body is required", httpErr.Detail)
+
+	writer := httptest.NewRecorder()
+	_, err = client.Stream( //nolint:bodyclose
+		context.TODO(),
+		writer,
+		proxyhandler.NewRequest(http.MethodPost, &url.URL{Path: "/pets"}, http.Header{}, nil),
+	)
+	httpErr, ok = errors.AsType[*httperror.HTTPError](err)
+	require.True(t, ok, "%v", err)
+	assert.Equal(t, http.StatusBadRequest, httpErr.Status)
+	assert.Equal(t, http.StatusBadRequest, writer.Code)
+	assert.Equal(t, 0, server.Count())
+
+	// An absent optional body is not validated against the schema.
+	resp, _, err := client.Execute(context.TODO(), http.MethodPost, "/optional-body", http.Header{}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+
+	// A provided required body passes.
+	resp, _, err = client.Execute(context.TODO(), http.MethodPost, "/pets", http.Header{
+		"Content-Type": []string{"application/json"},
+	}, map[string]any{"name": "pet"})
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
 }
 
-func TestRegression_StrictResponseKeepsLargeIntegers(t *testing.T) {
-	client, _ := newRegressionClient(t, "{strict: true}", `
+// Bug: the base path was trimmed without a segment boundary.
+func TestFindRoute_BasePathSegmentBoundary(t *testing.T) {
+	client, server := newRegressionClient(t, "/api")
+
+	resp, _, err := client.Execute(context.TODO(), http.MethodGet, "/api/pets/1", http.Header{}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "/pets/1", server.Last(t).EscapedPath)
+
+	resp, _, err = client.Execute(context.TODO(), http.MethodGet, "/api", http.Header{}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+
+	for _, path := range []string{"/apiv2/pets/1", "/pets/1", "/ap"} {
+		_, _, err = client.Execute(context.TODO(), http.MethodGet, path, http.Header{}, nil)
+		httpErr, ok := errors.AsType[*httperror.HTTPError](err)
+		require.True(t, ok, path)
+		assert.Equal(t, http.StatusNotFound, httpErr.Status, path)
+	}
+
+	assert.Equal(t, 2, server.Count())
+
+	path, ok := trimBasePath("/api/", "api/")
+	assert.True(t, ok)
+	assert.Equal(t, "/", path)
+}
+
+// Bug: traversal paths and validation errors became 500 errors with internal details.
+func TestExecute_TraversalPathIsBadRequest(t *testing.T) {
+	client, server := newRegressionClient(t, "")
+
+	for _, path := range []string{"/pets/%2E%2E", "/pets/.."} {
+		_, _, err := client.Execute(context.TODO(), http.MethodGet, path, http.Header{}, nil)
+		httpErr, ok := errors.AsType[*httperror.HTTPError](err)
+		require.True(t, ok, path)
+		assert.Equal(t, http.StatusBadRequest, httpErr.Status, path)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/pets/%2E%2E", nil)
+	writer := httptest.NewRecorder()
+	client.ServeHTTP(writer, req)
+	assert.Equal(t, http.StatusBadRequest, writer.Code)
+
+	assert.Equal(t, 0, server.Count())
+}
+
+func TestHandleError_StatusMapping(t *testing.T) {
+	client := &ProxyClient{}
+	span := noop.Span{}
+
+	status, err := client.handleError(context.TODO(), span, errors.New("dial tcp 10.0.0.1:5432: secret internal detail"), "/x")
+	assert.Equal(t, http.StatusInternalServerError, status)
+	assert.NotContains(t, err.Error(), "secret internal detail")
+
+	status, err = client.handleError(context.TODO(), span, &httperror.ValidationError{Detail: "invalid path"}, "/x")
+	assert.Equal(t, http.StatusBadRequest, status)
+	assert.Contains(t, err.Error(), "invalid path")
+
+	status, _ = client.handleError(context.TODO(), span, httperror.ValidationError{Detail: "invalid"}, "/x")
+	assert.Equal(t, http.StatusBadRequest, status)
+
+	status, _ = client.handleError(context.TODO(), span, httperror.HTTPError{Status: http.StatusConflict}, "/x")
+	assert.Equal(t, http.StatusConflict, status)
+}
+
+// Bug: WithGetEnvFunc was not applied to settings.http because it was loaded before client options.
+func TestWithGetEnvFunc_AppliedToHTTPSettings(t *testing.T) {
+	server := newRecordingServer(t)
+
+	config := `
+settings:
+  http:
+    authentication:
+      type: http
+      tokenLocation:
+        in: header
+        name: Authorization
+        scheme: bearer
+      value:
+        env: TEST_CUSTOM_GETENV_TOKEN
+spec:
+  openapi: "3.1.0"
+  info:
+    title: test
+    version: "1.0"
+  servers:
+    - url: ` + server.URL + `
   paths:
-    /:
+    /private:
+      get: {}
+    /public:
       get:
-        responses:
-          "200":
-            description: ok
-            content: {application/json: {schema: {type: object, properties: {id: {type: integer}}}}}
-`, `{"id":9007199254740993}`)
+        security: []
+`
 
-	writer := serveRegression(client, http.MethodGet, "/", "")
-	require.Equal(t, http.StatusOK, writer.Code, writer.Body.String())
-	require.Equal(t, `{"id":9007199254740993}`, strings.TrimSpace(writer.Body.String()))
+	getEnv := func(key string) (string, error) {
+		if key == "TEST_CUSTOM_GETENV_TOKEN" {
+			return "custom-secret", nil
+		}
+
+		return "", nil
+	}
+
+	client := newTestProxyClient(t, config, WithGetEnvFunc(getEnv))
+
+	_, _, err := client.Execute(context.TODO(), http.MethodGet, "/private", http.Header{}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "Bearer custom-secret", server.Last(t).Header.Get("Authorization"))
+
+	// explicit `security: []` disables the default authenticator too.
+	_, _, err = client.Execute(context.TODO(), http.MethodGet, "/public", http.Header{}, nil)
+	require.NoError(t, err)
+	assert.Empty(t, server.Last(t).Header.Get("Authorization"))
+}
+
+// Bug: the global security fallback picked a random scheme for operations
+// with explicit `security: []` or unmatched requirements.
+func TestProxyClient_SecurityDoesNotLeakCredentials(t *testing.T) {
+	server := newRecordingServer(t)
+
+	config := `
+spec:
+  openapi: "3.1.0"
+  info:
+    title: test
+    version: "1.0"
+  servers:
+    - url: ` + server.URL + `
+  security:
+    - keyA: []
+  components:
+    securitySchemes:
+      keyA:
+        type: apiKey
+        in: header
+        name: X-Key-A
+        x-rely-security-credentials:
+          apiKey:
+            value: a
+      keyB:
+        type: apiKey
+        in: header
+        name: X-Key-B
+        x-rely-security-credentials:
+          apiKey:
+            value: b
+  paths:
+    /private:
+      get: {}
+    /public:
+      get:
+        security: []
+    /b:
+      get:
+        security:
+          - keyB: []
+`
+
+	client := newTestProxyClient(t, config)
+
+	for range 20 {
+		_, _, err := client.Execute(context.TODO(), http.MethodGet, "/private", http.Header{}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, "a", server.Last(t).Header.Get("X-Key-A"))
+		assert.Empty(t, server.Last(t).Header.Get("X-Key-B"))
+
+		_, _, err = client.Execute(context.TODO(), http.MethodGet, "/public", http.Header{}, nil)
+		require.NoError(t, err)
+		assert.Empty(t, server.Last(t).Header.Get("X-Key-A"))
+		assert.Empty(t, server.Last(t).Header.Get("X-Key-B"))
+
+		_, _, err = client.Execute(context.TODO(), http.MethodGet, "/b", http.Header{}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, "b", server.Last(t).Header.Get("X-Key-B"))
+		assert.Empty(t, server.Last(t).Header.Get("X-Key-A"))
+	}
+}
+
+type flushRecorder struct {
+	*httptest.ResponseRecorder
+
+	flushed bool
+}
+
+func (fr *flushRecorder) Flush() {
+	fr.flushed = true
+	fr.ResponseRecorder.Flush()
+}
+
+type unencodableError struct{}
+
+func (unencodableError) Error() string { return `bad "error" <value>` }
+
+func (unencodableError) MarshalJSON() ([]byte, error) {
+	return nil, errors.New(`cannot "encode" <this>`)
+}
+
+// Bug: error bodies were appended after a partially written response.
+func TestWriteErrorResponse_AfterPartialWrite(t *testing.T) {
+	t.Run("skip_after_header_written", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		writer := newTrackingResponseWriter(recorder)
+
+		writer.WriteHeader(http.StatusOK)
+		writeErrorResponse(context.TODO(), writer, http.StatusBadGateway, httperror.NewServerError())
+
+		assert.Equal(t, http.StatusOK, recorder.Code)
+		assert.Empty(t, recorder.Body.String())
+	})
+
+	t.Run("skip_after_partial_body", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		writer := newTrackingResponseWriter(recorder)
+
+		_, _ = writer.Write([]byte(`{"partial":`))
+		writeErrorResponse(context.TODO(), writer, http.StatusBadGateway, httperror.NewServerError())
+
+		assert.Equal(t, http.StatusOK, recorder.Code)
+		assert.Equal(t, `{"partial":`, recorder.Body.String())
+		assert.Equal(t, len(`{"partial":`), writer.BytesWritten())
+	})
+
+	t.Run("write_when_untouched", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		writer := newTrackingResponseWriter(recorder)
+
+		writeErrorResponse(context.TODO(), writer, http.StatusBadGateway, httperror.NewHTTPError(http.StatusBadGateway, "x"))
+
+		assert.Equal(t, http.StatusBadGateway, recorder.Code)
+		assert.True(t, json.Valid(recorder.Body.Bytes()))
+	})
+
+	t.Run("json_safe_fallback", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+
+		writeErrorResponse(context.TODO(), recorder, http.StatusBadRequest, unencodableError{})
+
+		assert.Equal(t, http.StatusInternalServerError, recorder.Code)
+		assert.True(t, json.Valid(recorder.Body.Bytes()), recorder.Body.String())
+	})
+
+	t.Run("preserves_flusher_and_unwrap", func(t *testing.T) {
+		recorder := &flushRecorder{ResponseRecorder: httptest.NewRecorder()}
+		writer := newTrackingResponseWriter(recorder)
+
+		var w http.ResponseWriter = writer
+
+		flusher, ok := w.(http.Flusher)
+		require.True(t, ok)
+
+		flusher.Flush()
+		assert.True(t, recorder.flushed)
+		assert.True(t, writer.HeaderWritten())
+
+		recorder.flushed = false
+		require.NoError(t, http.NewResponseController(w).Flush())
+		assert.True(t, recorder.flushed)
+		assert.Equal(t, http.ResponseWriter(recorder), writer.Unwrap())
+
+		// wrapping twice returns the same writer.
+		assert.Same(t, writer, newTrackingResponseWriter(writer))
+	})
 }

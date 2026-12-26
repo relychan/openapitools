@@ -15,7 +15,6 @@
 package proxyhandler
 
 import (
-	"errors"
 	"net/http"
 
 	"github.com/relychan/gohttpc/authc/authscheme"
@@ -54,15 +53,9 @@ func (ma multiAuthenticator) InvalidateCredential(req *http.Request) {
 	}
 }
 
-// Close terminates internal processes of all authenticators.
-func (ma multiAuthenticator) Close() error {
-	errs := make([]error, 0, len(ma))
-
-	for _, authenticator := range ma {
-		errs = append(errs, authenticator.Close())
-	}
-
-	return errors.Join(errs...)
+// Close does nothing. The inner authenticators are shared and owned by [OpenAPIAuthenticator].
+func (multiAuthenticator) Close() error {
+	return nil
 }
 
 // unwrap returns nil if there is no authenticator, or the inner one if it is the only item.

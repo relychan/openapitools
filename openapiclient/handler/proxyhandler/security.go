@@ -15,6 +15,8 @@
 package proxyhandler
 
 import (
+	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/hasura/goenvconf"
@@ -33,8 +35,9 @@ import (
 
 // OpenAPIAuthenticator manages security schemes from the openapi document.
 type OpenAPIAuthenticator struct {
-	securitySchemes map[string]authscheme.HTTPClientAuthenticator
-	security        []*base.SecurityRequirement
+	securitySchemes   map[string]authscheme.HTTPClientAuthenticator
+	security          []*base.SecurityRequirement
+	operationSecurity [][]*base.SecurityRequirement
 }
 
 // NewOpenAPIv3Authenticator an authenticator from an OpenAPI v3 document.
@@ -43,8 +46,9 @@ func NewOpenAPIv3Authenticator(
 	getEnv goenvconf.GetEnvFunc,
 ) (*OpenAPIAuthenticator, error) {
 	result := &OpenAPIAuthenticator{
-		securitySchemes: make(map[string]authscheme.HTTPClientAuthenticator),
-		security:        document.Security,
+		securitySchemes:   make(map[string]authscheme.HTTPClientAuthenticator),
+		security:          document.Security,
+		operationSecurity: collectOperationSecurity(document),
 	}
 
 	if document.Components == nil || document.Components.SecuritySchemes == nil {
@@ -78,64 +82,103 @@ func NewOpenAPIv3Authenticator(
 	return result, nil
 }
 
-// GetAuthenticator finds a suitable authenticator by security requirements of the operation.
-// Global requirements are used if the operation does not declare any (nil). An empty, non-nil list
-// means that the operation is public.
-//
-// Requirements are alternatives. The first one whose schemes all have credentials is selected.
-// If there is none, available credentials of the first partially matched requirement are used,
-// because the client may forward the remaining ones. Credentials of schemes that are not declared
-// in the requirements are never returned.
-func (oaa *OpenAPIAuthenticator) GetAuthenticator(
-	security []*base.SecurityRequirement,
-) authscheme.HTTPClientAuthenticator {
-	if len(oaa.securitySchemes) == 0 {
+func collectOperationSecurity(document *highv3.Document) [][]*base.SecurityRequirement {
+	if document.Paths == nil || document.Paths.PathItems == nil {
 		return nil
 	}
 
+	var result [][]*base.SecurityRequirement
+
+	for pathItem := range document.Paths.PathItems.ValuesFromOldest() {
+		if pathItem == nil {
+			continue
+		}
+
+		for operation := range pathItem.GetOperations().ValuesFromOldest() {
+			if operation != nil && len(operation.Security) > 0 {
+				result = append(result, operation.Security)
+			}
+		}
+	}
+
+	return result
+}
+
+// GetAuthenticator finds a suitable authenticator by security requirements.
+//
+// The operationSecurity argument follows the OpenAPI semantics as represented by libopenapi:
+//   - nil (the security field is absent): inherits the document-level security requirements.
+//   - non-nil empty slice (explicit `security: []`): no authentication is required.
+//
+// Requirements are evaluated in order. The first requirement whose security schemes
+// are all configured with credentials wins. A requirement containing multiple schemes
+// (logical AND) returns a composite authenticator that applies every scheme.
+// An empty requirement (`- {}`) marks the authentication as optional and is skipped;
+// if no other requirement is satisfiable, nil is returned.
+//
+// No authenticator is returned if no requirement matches. The default authenticator of
+// the HTTP client (settings.http.authentication) is still applied in that case,
+// unless the operation explicitly disables security, see [OpenAPIAuthenticator.IsSecurityDisabled].
+func (oaa *OpenAPIAuthenticator) GetAuthenticator(
+	operationSecurity []*base.SecurityRequirement,
+) authscheme.HTTPClientAuthenticator {
+	if oaa == nil || len(oaa.securitySchemes) == 0 {
+		return nil
+	}
+
+	security := operationSecurity
 	if security == nil {
 		security = oaa.security
 	}
 
-	var (
-		partial    multiAuthenticator
-		isOptional bool
-	)
-
 	for _, sec := range security {
-		if sec == nil {
-			continue
-		}
-
-		if sec.Requirements == nil || sec.Requirements.Len() == 0 {
-			isOptional = true
-
+		if sec == nil || sec.ContainsEmptyRequirement || sec.Requirements == nil ||
+			sec.Requirements.Len() == 0 {
+			// optional authentication
 			continue
 		}
 
 		authenticators := make(multiAuthenticator, 0, sec.Requirements.Len())
 
-		for iter := sec.Requirements.Oldest(); iter != nil; iter = iter.Next() {
-			authenticator, ok := oaa.securitySchemes[iter.Key]
-			if ok {
-				authenticators = append(authenticators, authenticator)
+		for name := range sec.Requirements.KeysFromOldest() {
+			au, ok := oaa.securitySchemes[name]
+			if !ok {
+				authenticators = nil
+
+				break
 			}
+
+			authenticators = append(authenticators, au)
 		}
 
-		if len(authenticators) == sec.Requirements.Len() {
+		if len(authenticators) > 0 {
 			return authenticators.unwrap()
 		}
-
-		if len(partial) == 0 {
-			partial = authenticators
-		}
 	}
 
-	if isOptional {
-		return nil
-	}
+	return nil
+}
 
-	return partial.unwrap()
+// IsSecurityDisabled checks if the operation security explicitly disables authentication (`security: []`).
+// It is safe to call with a nil receiver.
+func (*OpenAPIAuthenticator) IsSecurityDisabled(
+	operationSecurity []*base.SecurityRequirement,
+) bool {
+	return operationSecurity != nil && len(operationSecurity) == 0
+}
+
+// NoopAuthenticator is an authenticator that does nothing.
+// It is used to override the default authenticator of the HTTP client.
+type NoopAuthenticator struct{}
+
+// Authenticate does nothing.
+func (NoopAuthenticator) Authenticate(*http.Request, ...authscheme.AuthenticateOption) error {
+	return nil
+}
+
+// Close does nothing.
+func (NoopAuthenticator) Close() error {
+	return nil
 }
 
 func (oaa *OpenAPIAuthenticator) createAuthenticatorFromSecurityScheme(
@@ -252,7 +295,7 @@ func newStaticAuthenticator(
 	}, authOptions)
 }
 
-func (oaa *OpenAPIAuthenticator) createOAuthAuthenticator( //nolint:cyclop,funlen
+func (oaa *OpenAPIAuthenticator) createOAuthAuthenticator( //nolint:cyclop
 	key string,
 	security *highv3.SecurityScheme,
 	authOptions *authscheme.HTTPClientAuthenticatorOptions,
@@ -352,25 +395,10 @@ func (oaa *OpenAPIAuthenticator) createOAuthAuthenticator( //nolint:cyclop,funle
 		refreshURL = nil
 	}
 
-	scopes := []string{}
-
-	for _, sec := range oaa.security {
-		if sec.ContainsEmptyRequirement || sec.Requirements == nil {
-			continue
-		}
-
-		oauth2Sec, present := sec.Requirements.Get(key)
-		if present {
-			scopes = append(scopes, oauth2Sec...)
-		}
-	}
+	scopes := oaa.collectOAuth2Scopes(key)
 
 	return oauth2scheme.NewOAuth2Credential(&oauth2scheme.OAuth2Config{
-		TokenLocation: &authscheme.TokenLocation{
-			In:     authscheme.InHeader,
-			Name:   httpheader.Authorization,
-			Scheme: "bearer",
-		},
+		TokenLocation: tokenLocation,
 		Flows: oauth2scheme.OAuth2Flows{
 			ClientCredentials: oauth2scheme.ClientCredentialsOAuthFlow{
 				ClientID:       creds.ClientID,
@@ -382,6 +410,40 @@ func (oaa *OpenAPIAuthenticator) createOAuthAuthenticator( //nolint:cyclop,funle
 			},
 		},
 	}, authOptions)
+}
+
+// collectOAuth2Scopes collects requested scopes of the security scheme from
+// document-level and operation-level security requirements.
+// The authenticator is shared across operations so the token is requested with the union of scopes.
+func (oaa *OpenAPIAuthenticator) collectOAuth2Scopes(key string) []string {
+	scopes := []string{}
+
+	appendScopes := func(security []*base.SecurityRequirement) {
+		for _, sec := range security {
+			if sec == nil || sec.ContainsEmptyRequirement || sec.Requirements == nil {
+				continue
+			}
+
+			oauth2Sec, present := sec.Requirements.Get(key)
+			if !present {
+				continue
+			}
+
+			for _, scope := range oauth2Sec {
+				if scope != "" && !slices.Contains(scopes, scope) {
+					scopes = append(scopes, scope)
+				}
+			}
+		}
+	}
+
+	appendScopes(oaa.security)
+
+	for _, security := range oaa.operationSecurity {
+		appendScopes(security)
+	}
+
+	return scopes
 }
 
 func parseStringFromExtensions(
