@@ -152,7 +152,7 @@ func (re *RESTfulHandler) handleRequest(
 		attribute.String("proxy.type", string(re.Type())),
 	)
 
-	req, err := re.prepareRequest(request, options)
+	req, err := re.prepareRequest(ctx, request, options)
 	if err != nil {
 		re.printRequestLog(
 			ctx,

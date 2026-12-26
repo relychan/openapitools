@@ -61,7 +61,7 @@ func (re *RESTfulHandler) transformResponse(
 		)
 	}
 
-	transformedBody, err := re.customResponse.Body.Transform(originalBody)
+	transformedBody, err := re.customResponse.Body.Transform(ctx, originalBody)
 
 	return transformedBody, re.postTransformedResponse(
 		ctx,

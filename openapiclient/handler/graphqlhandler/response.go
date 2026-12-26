@@ -39,7 +39,7 @@ func (ge *GraphQLHandler) handleTransformResponse(
 	ctx context.Context,
 	resp *http.Response,
 ) (any, error) {
-	_, span := tracer.Start(
+	ctx, span := tracer.Start(
 		ctx,
 		"handle_transform_response",
 		trace.WithSpanKind(trace.SpanKindInternal),
@@ -118,7 +118,7 @@ func (ge *GraphQLHandler) handleTransformResponse(
 		return responseBody, nil
 	}
 
-	transformedBody, err := ge.customResponse.Body.Transform(responseBody)
+	transformedBody, err := ge.customResponse.Body.Transform(ctx, responseBody)
 	if err != nil {
 		span.SetStatus(codes.Error, "failed to transform response body")
 		span.RecordError(err)
@@ -142,7 +142,7 @@ func (ge *GraphQLHandler) writeTransformResponse( //nolint:funlen
 	resp *http.Response,
 	writer http.ResponseWriter,
 ) (any, error) {
-	_, span := tracer.Start(
+	ctx, span := tracer.Start(
 		ctx,
 		"write_transform_response",
 		trace.WithSpanKind(trace.SpanKindInternal),
@@ -220,7 +220,7 @@ func (ge *GraphQLHandler) writeTransformResponse( //nolint:funlen
 		)
 	}
 
-	transformedBody, err := ge.customResponse.Body.Transform(responseBody)
+	transformedBody, err := ge.customResponse.Body.Transform(ctx, responseBody)
 	if err != nil {
 		span.SetStatus(codes.Error, "failed to transform response body")
 		span.RecordError(err)

@@ -16,6 +16,7 @@ package resthandler
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net/url"
@@ -32,6 +33,7 @@ import (
 )
 
 func (re *RESTfulHandler) prepareRequest(
+	ctx context.Context,
 	request *proxyhandler.Request,
 	options *proxyhandler.ProxyHandleOptions,
 ) (*gohttpc.RequestWithClient, error) {
@@ -47,10 +49,11 @@ func (re *RESTfulHandler) prepareRequest(
 		return req, nil
 	}
 
-	return re.transformRequest(request, options)
+	return re.transformRequest(ctx, request, options)
 }
 
 func (re *RESTfulHandler) transformRequest( //nolint:gocognit,cyclop,funlen
+	ctx context.Context,
 	request *proxyhandler.Request,
 	options *proxyhandler.ProxyHandleOptions,
 ) (*gohttpc.RequestWithClient, error) {
@@ -157,7 +160,7 @@ func (re *RESTfulHandler) transformRequest( //nolint:gocognit,cyclop,funlen
 	var err error
 
 	if re.customRequest.Body != nil {
-		newBody, err = re.customRequest.Body.Transform(rawRequestData)
+		newBody, err = re.customRequest.Body.Transform(ctx, rawRequestData)
 		if err != nil {
 			respErr := httperror.NewBadRequestError(httperror.ValidationError{
 				Code:   oasvalidator.ErrCodeRequestTransformError,
