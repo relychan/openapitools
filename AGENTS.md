@@ -97,6 +97,8 @@ jsonschema/generator/            # Separate Go module — generates openapitools
 
 `openapiclient/internal/tree.go` implements a trie with five node types, matched in this order: static, mixed (`{id}.json`, `v{id}`, `{a}-{b}`; see `internal/mixed.go`), regexp (`{id:[0-9]+}`), parameter (`{id}`), and catch-all (`*`). Among mixed segments, the one with the most static text wins; ambiguous values are split greedily. `metadata.go` populates the tree from OpenAPI path/method definitions at client init time.
 
+If the path matches but the method doesn't, the client returns a `405` that lists the methods of every matching route, also in the `Allow` header of `ServeHTTP()` and `Stream()`. `HEAD` and `OPTIONS` aren't added automatically.
+
 Document paths may contain a query string or fragment (`/pets?type=dog`, `/#Action=List`). Operations with the same method and path are told apart by the documented query (`internal/query.go`): `?type=dog` needs that value, `?uploads` and `?uploadId={id}` need the parameter with any value. The operation with the most matching conditions wins. If none matches, the default is the path without a suffix, then a fragment-only path, then the first query path in the document. Fragments are never sent by clients, so operations that differ only by fragment are skipped with a warning. Values sent by clients are different: `resthandler` still rejects a decoded `?` or `#` in the request path, because `gohttpc` would split the upstream URL there.
 
 ### Operation validation & content types

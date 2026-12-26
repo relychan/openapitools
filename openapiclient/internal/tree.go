@@ -122,6 +122,11 @@ func (n *Node) FindRouteWithQuery(
 	)
 
 	if m == nil {
+		allowedMethods := n.AllowedMethods(path)
+		if len(allowedMethods) > 0 {
+			return nil, newMethodNotAllowedError(method, allowedMethods)
+		}
+
 		return nil, httperror.NewNotFoundError()
 	}
 
@@ -138,6 +143,17 @@ func (n *Node) FindRouteWithQuery(
 	}
 
 	return route, nil
+}
+
+// AllowedMethods returns sorted methods of all routes that match the path.
+func (n *Node) AllowedMethods(path string) []string {
+	methods := map[string]struct{}{}
+	route := &Route{allowedMethods: methods}
+
+	// No operation has an empty method, so all routes of the path are visited.
+	route.findRouteRecursive(strings.TrimLeft(path, "/"), "", nil, n, map[string]string{})
+
+	return slices.Sorted(maps.Keys(methods))
 }
 
 // String implements the fmt.Stringer interface to print debug data.
@@ -446,7 +462,7 @@ func (r *Route) findRouteRecursive( //nolint:gocognit
 				}
 
 				if remain == "" {
-					method, pattern := nd.findMethod(method, query)
+					method, pattern := r.findMethod(nd, method, query)
 					if method != nil {
 						return method, pattern
 					}
@@ -498,11 +514,22 @@ func (r *Route) findRouteRecursive( //nolint:gocognit
 			}
 		default:
 			// catch-all nodes
-			return nds[0].findMethod(method, query)
+			return r.findMethod(nds[0], method, query)
 		}
 	}
 
 	return nil, ""
+}
+
+// findMethod finds the method of the node, and collects its methods if the route requires them.
+func (r *Route) findMethod(node *Node, name string, query url.Values) (*MethodHandler, string) {
+	if r.allowedMethods != nil {
+		for method := range node.handlers {
+			r.allowedMethods[method] = struct{}{}
+		}
+	}
+
+	return node.findMethod(name, query)
 }
 
 func (n *Node) findMethod(name string, query url.Values) (*MethodHandler, string) {

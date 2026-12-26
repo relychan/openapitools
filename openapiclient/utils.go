@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/hasura/goenvconf"
 	"github.com/hasura/gotel"
@@ -70,6 +71,27 @@ func writeErrorResponse(ctx context.Context, writer http.ResponseWriter, status 
 	writer.WriteHeader(status)
 
 	_, _ = writer.Write(append(body, '\n'))
+}
+
+// writeRouteErrorResponse writes the error of a request without any matching route.
+func (pc *ProxyClient) writeRouteErrorResponse(
+	ctx context.Context,
+	writer http.ResponseWriter,
+	request *proxyhandler.Request,
+	err *httperror.HTTPError,
+) {
+	if err.Status == http.StatusMethodNotAllowed {
+		requestPath := request.Path()
+
+		if pc.settings != nil {
+			requestPath, _ = trimBasePath(requestPath, pc.settings.BasePath)
+		}
+
+		// RFC 9110 requires the Allow header in 405 responses.
+		writer.Header().Set("Allow", strings.Join(pc.node.AllowedMethods(requestPath), ", "))
+	}
+
+	writeErrorResponse(ctx, writer, err.Status, err)
 }
 
 const fallbackErrorResponseBody = `{"title":"Internal Server Error","status":500,"detail":"failed to encode the error response"}`

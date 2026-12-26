@@ -44,9 +44,9 @@ func (pc *ProxyClient) ServeHTTP(
 
 	req := proxyhandler.NewRequest(request.Method, request.URL, request.Header, nil)
 
-	route, notFoundErr := pc.findRoute(span, req)
-	if notFoundErr != nil {
-		writeErrorResponse(ctx, writer, notFoundErr.Status, notFoundErr)
+	route, routeErr := pc.findRoute(span, req)
+	if routeErr != nil {
+		pc.writeRouteErrorResponse(ctx, writer, req, routeErr)
 
 		return
 	}
@@ -106,11 +106,11 @@ func (pc *ProxyClient) Stream(
 		semconv.URLOriginal(request.URL()),
 	)
 
-	route, notFoundErr := pc.findRoute(span, request)
-	if notFoundErr != nil {
-		writeErrorResponse(ctx, writer, notFoundErr.Status, notFoundErr)
+	route, routeErr := pc.findRoute(span, request)
+	if routeErr != nil {
+		pc.writeRouteErrorResponse(ctx, writer, request, routeErr)
 
-		return nil, notFoundErr
+		return nil, routeErr
 	}
 
 	validationErr := validateRequest(route, request, nil)
